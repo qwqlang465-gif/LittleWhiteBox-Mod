@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createHistoryCompactionController } from '../app-src/runtime/history-compaction.js';
+import { currentHistorySummary } from '../app-src/state/compaction-history.js';
+import { selectCompactionRange } from '../app-src/runtime/compaction-range.js';
+import { buildProviderMessagesFromHistory } from '../../agent-core/runtime/protocol.js';
+import { estimateConversationTokens } from '../../agent-core/runtime/context-tokens.js';
+import { readResponseCompletion } from '../../agent-core/runtime/response-completion.js';
+import { settleAssistantRunFailure } from '../app-src/runtime/run-failure.js';
+import { summaryResult, summarySource } from './helpers/summary.js';
+import { resolveCompactionProviderConfig } from '../app-src/runtime/compaction-provider.js';
+
+// Contracts: preserve the user's instruction and complete newest groups within budget
+// (lost work / invalid provider requests); use one visible operation even for chunked summaries.
+const message = (role, content) => ({ role, content });
+const batch = id => [{ role: 'assistant', toolCalls: [{ id, name: 'Write', arguments: '{}' }] }, { role: 'tool', toolCallId: id, content: 'ok' }];
+test('keep the three fitting batches and never round up to take a large fourth batch', () => {
+    const user = message('user', '开始写我的卡');
+    const older = message('user', 'Previous');
+    const big = batch('large');
+    const recent = ['a', 'b', 'c'].flatMap(batch);
+    const messages = [older, user, ...big, ...recent];
+    for (const cost of [100, 800]) {
+        const { archived, retained } = selectCompactionRange(messages, [1, 900, cost - 1, 1, 20, 10, 20, 10, 30, 10], 1000);
+        assert.deepEqual(archived, [older, ...big]);
+        assert.deepEqual(retained, [user, ...recent]);
+    }
+    const latest = selectCompactionRange([older, user, ...big], [1, 900, 1, 799], 1000);
+    assert.deepEqual(latest.retained, [user]);
+    assert.deepEqual(latest.archived, [older, ...big]);
+});
+
+function harness(respond, options = {}) {
+    const state = { messages: [{ ...message('user', 'historical '.repeat(2000)), handoff: 'card handoff fixture' }, ...batch('old-call'), message('assistant', 'previous task finished'),
+        message('user', '开始写我的卡'), ...batch('latest')],
+        compactions: [{ summary: 'original memory' }], contextStats: {} };
+    const requests = [], stages = [];
+    let saves = 0;
+    const providerConfig = { provider: 'openai-compatible', maxTokens: 200 };
+    const controller = createHistoryCompactionController({
+        state, render() { stages.push(state.compactionPending); }, persistSession() { saves++; },
+        getActiveProviderConfig: () => providerConfig, formatToolResultDisplay: () => ({}),
+        buildTextWithAttachmentSummary: text => text,
+        compactionThreshold: () => 3000, requestInputLimit: () => 4000,
+        toProviderMessages: (messages, { historySummary = currentHistorySummary(state) } = {}) => [message('system', historySummary), ...buildProviderMessagesFromHistory(messages)],
+        updateContextStats(messages) { state.contextStats = { usedTokens: estimateConversationTokens({ messages, providerConfig }) }; },
+        ...options,
+    });
+    const adapter = { chat: async request => { requests.push(request); return respond(request, requests.length); } };
+    return { state, requests, stages, run: (signal, options) => controller.ensureContextBudget(adapter, signal, options), saves: () => saves };
+}
+
+test('manual compression takes one logistics snapshot per run; an unavailable logistics API never bills main', async () => {
+    let resolutions = 0, chunks = 0;
+    const cheap = { provider: 'openai-compatible', model: 'Cheap', maxTokens: 1000, temperature: 0.65,
+        reasoning: { mode: 'off' }, sampling: { topP: { enabled: true, value: 0.8 } } };
+    const config = { currentPresetName: 'main', presets: { main: { model: 'Main' } }, logisticsConfig: cheap, compactionApi: 'logistics' };
+    const options = {
+        getCompactionProviderConfig() { resolutions++; return resolveCompactionProviderConfig(config); },
+        createAdapter(selected) {
+            assert.equal(selected.model, 'Cheap');
+            assert.deepEqual(selected.sampling, cheap.sampling);
+            return { async chat(request) {
+                chunks++; config.logisticsConfig = null;
+                assert.equal(request.temperature, 0.65);
+                assert.equal(request.reasoning.mode, 'off');
+                return summaryResult('supplied by Cheap');
+            } };
+        },
+    };
+    const h = harness(assert.fail, options);
+    await h.run(new AbortController().signal, { manual: true });
+    assert.ok(chunks > 1);
+    assert.equal(resolutions, 1);
+    assert.equal(currentHistorySummary(h.state), 'supplied by Cheap');
+    for (const logisticsConfig of [null, cheap]) {
+        config.logisticsConfig = logisticsConfig;
+        const broken = harness(assert.fail, { ...options, createAdapter: () => ({ async chat() { throw new Error('unavailable'); } }) });
+        const original = structuredClone(broken.state.messages);
+        await assert.rejects(broken.run(new AbortController().signal, { manual: true }), /后勤 API/);
+        assert.deepEqual(broken.state.messages, original);
+        assert.equal(currentHistorySummary(broken.state), 'original memory');
+    }
+    assert.equal(resolveCompactionProviderConfig({ ...config, compactionApi: 'main' }), null);
+});
+
+// Manual action contracts (paid requests / lost conversation): below the threshold,
+// archive only older turns; no older turn means no request; failure leaves history intact.
+test('manual compaction works below threshold and preserves the latest user and complete tool group', async () => {
+    const h = harness(() => summaryResult('memory'));
+    h.state.messages[0].content = 'earlier '.repeat(100);
+    const latest = structuredClone(h.state.messages.slice(4));
+    await h.run(new AbortController().signal);
+    assert.equal(h.requests.length, 0);
+    await h.run(new AbortController().signal, { manual: true });
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.state.messages, latest);
+    await h.run(new AbortController().signal, { manual: true });
+    assert.equal(h.requests.length, 1);
+});
+
+for (const cancel of [false, true]) test(`manual compaction keeps history on ${cancel ? 'cancellation' : 'failure'}`, async () => {
+    const abort = new AbortController();
+    const h = harness(() => { if (cancel) abort.abort(); throw new Error('fixture failure'); });
+    h.state.messages[0].content = 'earlier '.repeat(100);
+    const original = structuredClone(h.state.messages);
+    await assert.rejects(h.run(abort.signal, { manual: true }));
+    assert.deepEqual(h.state.messages, original);
+    assert.equal(currentHistorySummary(h.state), 'original memory');
+    assert.equal(h.saves(), 0);
+});
+
+for (const reason of ['stop', 'tool_calls', undefined]) {
+    test(`one checkpoint for all chunks after ${reason || 'missing completion'}; next call continues with original user and tool pair`, async () => {
+        const h = harness((_, n) => ({ ...readResponseCompletion('openai', reason), ...summaryResult('merged memory ' + n) }));
+        const messages = await h.run(new AbortController().signal);
+        const record = h.state.compactions.at(-1);
+        assert.ok(record.after < record.before);
+        assert.equal(record.summary, 'merged memory ' + h.requests.length);
+        assert.deepEqual(h.stages, [true, false]);
+        assert.equal(h.saves(), 1);
+        assert.ok(h.requests.length > 1);
+        assert.ok(summarySource(h.requests[0]).includes('original memory'));
+        assert.ok(h.requests.some(request => summarySource(request).includes('previous task finished')));
+        // The page handoff stored with an archived user message must survive into the summary.
+        assert.ok(h.requests.some(request => summarySource(request).includes('card handoff fixture')));
+        for (let i = 1; i < h.requests.length; i++) assert.ok(summarySource(h.requests[i]).includes('merged memory ' + i));
+        assert.deepEqual(messages.map(m => m.role), ['system', 'user', 'assistant', 'tool']);
+        assert.equal(messages[1].content, '开始写我的卡');
+        assert.equal(messages[3].tool_call_id, 'latest');
+        const count = h.requests.length;
+        await h.run(new AbortController().signal);
+        assert.equal(h.requests.length, count);
+    });
+}
+
+test('failure settlement retains completed tool evidence and persists silent interruption', () => {
+    const group = [{ role: 'assistant', content: 'reading', toolCalls: [{ id: 'a', name: 'Read', arguments: '{}' }] },
+        { role: 'tool', toolCallId: 'a', content: 'observed' }];
+    const messages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'answered' },
+        { role: 'user', content: 'current' }, ...structuredClone(group),
+        { role: 'assistant', content: 'partial', streaming: true }];
+    let saved;
+    settleAssistantRunFailure({ messages, notice: '', pushMessage() { assert.fail('No notice requested'); },
+        persistSession() { saved = structuredClone(messages); } });
+    assert.deepEqual(saved.slice(3, 5), group);
+    assert.equal(saved[1].error, undefined);
+    assert.equal(saved.at(-1).error, true);
+    assert.equal(saved.at(-1).streaming, false);
+});

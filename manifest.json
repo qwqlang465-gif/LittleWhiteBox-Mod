@@ -1,0 +1,15 @@
+{
+    "display_name": "LittleWhiteBox",
+    "loading_order": 10,
+    "requires": [],
+    "optional": [],
+    "js": "dist/host/plugin.js",
+    "css": "style.css",
+    "author": "biex",
+    "version": "3.3.0",
+    "homePage": "https://github.com/RT15548/LittleWhiteBox",
+    "generate_interceptor": "xiaobaixGenerateInterceptor",
+    "hooks": {
+        "activate": "activate"
+    }
+}

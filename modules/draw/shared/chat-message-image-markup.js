@@ -1,0 +1,268 @@
+import { collectFilterRuleRanges } from './scene-source.js';
+export { collectFilterRuleRanges };
+
+export function normalizeChatMessageImageTags(value) {
+    return String(value || '').trim().replace(/^(?:nsfw|sketchy)\s*:\s*/i, 'nsfw, ')
+        .split(',').map(item => item.trim()).filter(Boolean).join(', ');
+}
+
+const TAG_PATTERN = /\[(?:(?:img|图片)\s*:\s*|image\s*:\s+)([^\]]+)\]|\[nai-json\]([^\r\n]*?)\[\/nai-json\]/gi;
+const OPAQUE_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea']);
+
+const BODY_IMAGE_ACTIONS = ['generate', 'img2img', 'infill', 'enhance', 'upscale', 'augment-image'];
+const BODY_DIRECTOR_TOOLS = ['lineart', 'sketch', 'colorize', 'emotion', 'declutter', 'bg-removal'];
+
+function bodyResourceId(value) {
+    if (typeof value !== 'string' || !/^[a-z0-9_-]{1,120}$/i.test(value)) {
+        throw new TypeError('正文绘图资源 ID 无效');
+    }
+    return value;
+}
+
+function bodyNumber(value, name, min, max, integer = false) {
+    if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
+        throw new RangeError(`正文绘图参数 ${name} 超出范围`);
+    }
+    return value;
+}
+
+function parseBodyOperation(value) {
+    const { operation = 'generate', imageId, maskId, strength, noise, reqType, defry, declaredBlurSigma } = value;
+    if (!BODY_IMAGE_ACTIONS.includes(operation)) throw new TypeError('不支持的 operation');
+    const diffusion = ['img2img', 'infill', 'enhance'].includes(operation);
+    const accepts = { imageId: operation !== 'generate', maskId: operation === 'infill',
+        strength: diffusion, noise: diffusion, reqType: operation === 'augment-image',
+        defry: operation === 'augment-image', declaredBlurSigma: ['enhance', 'upscale'].includes(operation) };
+    const operationFields = { imageId, maskId, strength, noise, reqType, defry, declaredBlurSigma };
+    for (const [key, data] of Object.entries(operationFields)) {
+        if (data !== undefined && !accepts[key]) throw new TypeError(`operation 不接受 ${key}`);
+    }
+    if (operation === 'generate') return undefined;
+    const result = { operation, imageId: bodyResourceId(imageId) };
+    if (operation === 'infill') result.maskId = bodyResourceId(maskId);
+    if (operation === 'augment-image') {
+        if (!BODY_DIRECTOR_TOOLS.includes(reqType)) throw new TypeError('不支持的 reqType');
+        result.reqType = reqType;
+    }
+    if (strength !== undefined) result.strength = bodyNumber(strength, 'strength', 0.01, 0.99);
+    if (noise !== undefined) result.noise = bodyNumber(noise, 'noise', 0, 0.99);
+    if (defry !== undefined) result.defry = bodyNumber(defry, 'defry', 0, 5, true);
+    if (declaredBlurSigma !== undefined) {
+        if (![0, 0.3, 0.35, 0.4, 0.45, 0.5].includes(declaredBlurSigma)) throw new RangeError('不支持的 declaredBlurSigma');
+        result.declaredBlurSigma = declaredBlurSigma;
+    }
+    return result;
+}
+
+const BODY_DRAW_PARAMS = Object.freeze({
+    seed: [0, 0xffffffff, true],
+    steps: [1, 50, true],
+    scale: [0, 20],
+    cfg_rescale: [0, 1],
+    width: [64, 2048, true],
+    height: [64, 2048, true],
+});
+
+export function normalizeNovelBodyOverrides(value) {
+    return Array.isArray(value) ? [...new Set(value.filter(key => Object.hasOwn(BODY_DRAW_PARAMS, key)))] : [];
+}
+
+function parseBodyProfile(profile, allowFields, prompt) {
+    allowFields(profile, ['name', 'species', 'aliases', 'appearance', 'outfit', 'form', 'injuries']);
+    const name = prompt(profile.name).trim();
+    if (!name || name.length > 120) throw new TypeError('档案 name 必须为 1 到 120 字符');
+    if (profile.aliases !== undefined && (!Array.isArray(profile.aliases) || profile.aliases.length > 12)) {
+        throw new TypeError('档案 aliases 必须为最多 12 项的数组');
+    }
+    return {
+        canonical_name: name,
+        species: prompt(profile.species),
+        aliases: (profile.aliases || []).map(alias => prompt(alias)),
+        core_visual: { other_visual_traits: prompt(profile.appearance) },
+        current_state: { current_outfit: prompt(profile.outfit), transformation: prompt(profile.form), injuries: prompt(profile.injuries) },
+    };
+}
+
+function parseNovelBody(raw) {
+    if (raw.length > 24000) throw new RangeError('正文绘图指令过长');
+    const value = JSON.parse(raw);
+    function allowFields(object, keys) {
+        if (!object || typeof object !== 'object' || Array.isArray(object)) throw new TypeError('正文绘图字段必须为对象');
+        for (const key of Object.keys(object)) {
+            if (!keys.includes(key)) throw new TypeError(`不支持的正文绘图字段：${key}`);
+        }
+    }
+    function prompt(text = '') {
+        if (typeof text !== 'string' || text.length > 8000) throw new TypeError('提示词必须为不超过 8000 字符的字符串');
+        return text;
+    }
+    allowFields(value, ['positive', 'negative', 'characters', 'operation', 'imageId', 'maskId', 'strength', 'noise',
+        'reqType', 'defry', 'declaredBlurSigma', 'references', 'vibe', 'params']);
+    const bodyOperation = parseBodyOperation(value);
+    let bodyParams;
+    if (value.params !== undefined) {
+        allowFields(value.params, Object.keys(BODY_DRAW_PARAMS));
+        bodyParams = Object.fromEntries(Object.entries(value.params).map(([key, input]) =>
+            [key, bodyNumber(input, key, ...BODY_DRAW_PARAMS[key])]));
+    }
+    if (value.vibe !== undefined && !['preset', 'off'].includes(value.vibe)) throw new TypeError('不支持的 vibe');
+    const refs = value.references === undefined ? [] : value.references;
+    if (!Array.isArray(refs) || refs.length > 4) throw new TypeError('references 必须为最多 4 项的数组');
+    if (refs.length && value.vibe === 'preset') throw new TypeError('Vibe 与 Precise Reference 互斥');
+    const bodyReferences = refs.map(ref => {
+        allowFields(ref, ['imageId', 'type', 'strength', 'fidelity']);
+        const { type = 'character', strength, fidelity } = ref;
+        if (!['character', 'style', 'character&style', 'outfit'].includes(type)) throw new TypeError('不支持的参考图类型');
+        return { imageId: bodyResourceId(ref.imageId), type,
+            ...(strength !== undefined && { strength: bodyNumber(strength, 'reference.strength', 0, 1) }),
+            ...(fidelity !== undefined && { fidelity: bodyNumber(fidelity, 'reference.fidelity', 0, 1) }) };
+    });
+    const characters = value.characters ?? [];
+    if (!Array.isArray(characters) || characters.length > 22) throw new TypeError('正文人物槽必须为最多 22 项的数组');
+    const characterPrompts = characters.map(character => {
+        allowFields(character, ['positive', 'negative', 'center', 'characterId', 'profile']);
+        const { center, characterId } = character;
+        if (characterId !== undefined && (typeof characterId !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(characterId))) {
+            throw new TypeError('人物档案 ID 无效');
+        }
+        if (center !== undefined) {
+            allowFields(center, ['x', 'y']);
+            if (![center.x, center.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) {
+                throw new RangeError('人物坐标必须在 0 到 1 之间');
+            }
+        }
+        if (character.profile !== undefined && !characterId) throw new TypeError('档案声明需要 characterId');
+        return { prompt: prompt(character.positive), uc: prompt(character.negative), ...(center !== undefined && { center }),
+            ...(characterId !== undefined && { characterId }),
+            ...(character.profile !== undefined && { profile: parseBodyProfile(character.profile, allowFields, prompt) }) };
+    });
+    const scene = prompt(value.positive);
+    if (!bodyOperation && !scene.trim() && !characterPrompts.some(slot => slot.prompt.trim() || slot.characterId)) throw new TypeError('正文绘图指令缺少正面提示词');
+    return { scene, negativePrompt: prompt(value.negative), characterPrompts,
+        ...(bodyOperation && { bodyOperation }),
+        ...(bodyParams && { bodyParams }),
+        ...(bodyReferences.length && { bodyReferences }),
+        ...(value.vibe !== undefined && { bodyVibe: value.vibe }) };
+}
+
+// Keep raw offsets; code examples, escaped tags and HTML attributes are not requests.
+export function parseChatImageTags(value, filterRules = []) {
+    const source = String(value || '');
+    if (source.search(TAG_PATTERN) < 0) return [];
+    const excluded = collectFilterRuleRanges(source, filterRules);
+    let offset = 0;
+    while (offset < source.length) {
+        const rest = source.slice(offset);
+        const lineStart = offset === 0 || source[offset - 1] === '\n';
+        const fence = lineStart && /^( {0,3})(`{3,}|~{3,})[^\n]*(?:\n|$)/.exec(rest);
+        if (fence) {
+            const closing = new RegExp('^ {0,3}' + fence[2][0] + '{' + fence[2].length + ',}[ \\t]*(?:\\r?\\n|$)', 'm');
+            const end = closing.exec(source.slice(offset + fence[0].length));
+            const next = end ? offset + fence[0].length + end.index + end[0].length : source.length;
+            excluded.push([offset, next]); offset = next; continue;
+        }
+        if (lineStart && /^(?: {4}|\t)/.test(rest)) {
+            const end = source.indexOf('\n', offset);
+            const next = end < 0 ? source.length : end + 1;
+            excluded.push([offset, next]); offset = next; continue;
+        }
+        if (source[offset] === '`' && source[offset - 1] !== '\\') {
+            const ticks = /^`+/.exec(rest)[0];
+            const end = source.indexOf(ticks, offset + ticks.length);
+            if (end >= 0) { excluded.push([offset, end + ticks.length]); offset = end + ticks.length; continue; }
+        }
+        if (rest.startsWith('<!--')) {
+            const end = source.indexOf('-->', offset + 4);
+            const next = end < 0 ? source.length : end + 3;
+            excluded.push([offset, next]); offset = next; continue;
+        }
+        const html = /^<\/?([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(rest);
+        if (html) {
+            let next = offset + html[0].length;
+            if (OPAQUE_TAGS.has(html[1].toLowerCase()) && !html[0].startsWith('</')) {
+                const end = new RegExp('</' + html[1] + '\\s*>', 'i').exec(source.slice(next));
+                next = end ? next + end.index + end[0].length : source.length;
+            }
+            excluded.push([offset, next]); offset = next; continue;
+        }
+        offset++;
+    }
+    return [...source.matchAll(TAG_PATTERN)].filter(match => {
+        let escapes = 0;
+        for (let at = match.index - 1; at >= 0 && source[at] === '\\'; at--) escapes++;
+        return escapes % 2 === 0 && !excluded.some(([start, end]) => match.index >= start && match.index < end);
+    }).map(match => {
+        const location = { marker: match[0], start: match.index, end: match.index + match[0].length };
+        if (match[2] === undefined) return { ...location, tags: normalizeChatMessageImageTags(match[1]) };
+        try {
+            const novelAI = parseNovelBody(match[2]);
+            return { ...location, tags: novelAI.scene, novelAI };
+        } catch (error) {
+            return { ...location, tags: '', error: error.message };
+        }
+    }).filter(item => item.tags || item.novelAI || item.error);
+}
+
+export function findRenderedChatImageTags(root, candidates, renderedTags = new Map(), allowedCandidates = candidates) {
+    const document = root?.ownerDocument;
+    if (!document) return { matched: [], unmatched: [] };
+    const walker = document.createTreeWalker(root, 5);
+    const visible = [];
+    let parent = null;
+    let parts = [];
+    let text = '';
+    function flush() {
+        for (const match of text.matchAll(TAG_PATTERN)) {
+            const start = parts.findLast(part => part.offset <= match.index);
+            const end = match.index + match[0].length;
+            const last = parts.findLast(part => part.offset < end);
+            if (start !== last && match[2] === undefined) continue;
+            visible.push({ node: start.node, offset: match.index - start.offset, marker: match[0],
+                ...(start !== last && { endNode: last.node, endOffset: end - last.offset }) });
+        }
+        parts = [];
+        text = '';
+        parent = null;
+    }
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.nodeType === 1) {
+            const rendered = renderedTags.get(node);
+            if (rendered || node.localName !== 'q') flush();
+            if (rendered) visible.push({ node, offset: 0, marker: rendered.candidate.marker });
+            continue;
+        }
+        if (node.parentElement?.closest('code, pre, script, style, textarea, .xb-nd-img')) { flush(); continue; }
+        const container = node.parentElement?.localName === 'q' ? node.parentElement.parentElement : node.parentElement;
+        if (parent !== container) flush();
+        parent = container;
+        const value = node.nodeValue || '';
+        if (!value) continue;
+        parts.push({ node, offset: text.length });
+        text += value;
+    }
+    flush();
+    const matched = [], unmatched = [];
+    const rawGroups = group(candidates), shownGroups = group(visible);
+    for (const [marker, shown] of shownGroups) {
+        const raw = rawGroups.get(marker) || [];
+        // A display regex can hide/duplicate occurrences: do not guess which raw
+        // occurrence belongs to the remaining visible tag.
+        if (raw.length !== shown.length) { unmatched.push(...shown); continue; }
+        shown.forEach((item, index) => matched.push({ ...item, candidate: raw[index] }));
+    }
+    // Entries above contain the candidate as well; retain text traversal order.
+    matched.sort((a, b) => visible.findIndex(item => item.node === a.node && item.offset === a.offset)
+        - visible.findIndex(item => item.node === b.node && item.offset === b.offset));
+    const allowed = new Set(allowedCandidates.map(tag => tag.start));
+    return { matched: matched.filter(item => allowed.has(item.candidate.start)), unmatched };
+}
+
+function group(items) {
+    const groups = new Map();
+    for (const item of items) {
+        const values = groups.get(item.marker) || [];
+        values.push(item); groups.set(item.marker, values);
+    }
+    return groups;
+}

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html class="lwb-draw-ui" lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>SD Draw</title>
+<script src="../../shared/theme-boot.js"></script>
+<link rel="stylesheet" href="../../shared/settings-shell.css">
+<link rel="stylesheet" href="../../shared/provider-settings-sections.css">
+<link rel="stylesheet" href="../../shared/settings-icons.css">
+<link rel="stylesheet" href="../../shared/preset-list-view.css">
+<link rel="stylesheet" href="../../shared/agent-settings-surface.css">
+<link rel="stylesheet" href="../../shared/character-library-dialog.css">
+<link rel="stylesheet" href="../../shared/character-library-ui.css">
+<link rel="stylesheet" href="../../shared/character-group-height.css">
+<link rel="stylesheet" href="../../shared/character-group-presets-ui.css">
+<script type="module">
+import { loadBuildEntry, reportBuildFailure } from '../../../../core/build-assets.js';
+loadBuildEntry('runtime/draw-settings').catch(reportBuildFailure);
+</script>
+<style>
+@keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; } }
+.sd-advanced-only { display: flex !important; }
+.preview-box {
+    display: none; margin-top: 16px; text-align: center;
+    background: var(--bg-input); border-radius: 10px; padding: 16px;
+}
+.preview-box:not(:empty) { display: block; }
+.preview-box img { max-width: 100%; max-height: 400px; border-radius: 6px; }
+.danbooru-panel {
+    margin-top: 8px; padding: 12px; background: var(--bg-input);
+    border: 1px solid var(--border); border-radius: 8px;
+}
+.danbooru-panel.hidden { display: none; }
+.danbooru-search-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.danbooru-search-row input { flex: 1; padding: 6px 10px; font-size: 12px; }
+.danbooru-search-row .btn { padding: 6px 12px; font-size: 12px; white-space: nowrap; }
+.danbooru-char-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.danbooru-char-item {
+    width: 100%; display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 10px; background: var(--bg-tertiary); border: 0; border-radius: 6px;
+    cursor: pointer; font-size: 12px; color: var(--text-primary); text-align: left; transition: background 0.15s;
+}
+.danbooru-char-item:hover { background: var(--accent-soft); }
+.danbooru-char-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.danbooru-char-name { font-weight: 500; }
+.danbooru-char-series { font-size: 10px; color: var(--text-muted); font-style: italic; }
+.danbooru-tag-preview { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+.danbooru-status { font-size: 11px; color: var(--text-muted); padding: 8px 0; }
+</style>
+</head>
+<body>
+<div class="app-container">
+    <header class="app-header">
+        <div class="header-logo"><i class="fa-solid fa-palette"></i><span>SD WebUI Draw</span></div>
+        <div class="header-badge on"><i class="fa-solid fa-circle"></i><span>已启用</span></div>
+        <span class="header-credit"></span>
+        <div class="header-spacer"></div>
+        <div class="header-toggles">
+            <label class="header-toggle">
+                <input type="checkbox" id="sd-show-floor">
+                <span>楼层</span>
+            </label>
+            <label class="header-toggle">
+                <input type="checkbox" id="sd-show-floating">
+                <span>悬浮</span>
+            </label>
+        </div>
+        <div class="header-mode">
+            <button type="button" data-sd-mode="manual" class="active">手动</button>
+            <button type="button" data-sd-mode="auto">自动</button>
+        </div>
+        <button aria-label="关闭绘图设置" id="sd-draw-close" class="header-close" type="button">✕</button>
+    </header>
+
+    <div class="app-body">
+        <nav class="app-sidebar">
+            <div tabindex="0" role="button" class="nav-item active" data-sd-view="test"><i class="fa-solid fa-flask"></i>快速测试</div>
+            <div tabindex="0" role="button" class="nav-item" data-sd-view="api"><i class="fa-solid fa-key"></i>API 配置</div>
+            <div class="nav-divider"></div>
+            <div tabindex="0" role="button" class="nav-item" data-sd-view="params"><i class="fa-solid fa-sliders"></i>绘图参数</div>
+            <div tabindex="0" role="button" class="nav-item" data-sd-view="llm"><i class="fa-solid fa-robot"></i>场景 Agent</div>
+            <div tabindex="0" role="button" class="nav-item sd-advanced-only" data-sd-view="prompts"><i class="fa-solid fa-file-code"></i>提示词模板</div>
+            <div tabindex="0" role="button" class="nav-item" data-sd-view="worldbook"><i class="fa-solid fa-book-atlas"></i>世界书</div>
+            <div class="nav-divider"></div>
+            <div tabindex="0" role="button" class="nav-item" data-sd-view="characters"><i class="fa-solid fa-user-group"></i>角色标签</div>
+            <div tabindex="0" role="button" class="nav-item" data-sd-view="gallery"><i class="fa-solid fa-images"></i>图片管理</div>
+        </nav>
+
+        <main class="app-main">
+            <section class="view active" data-sd-view-panel="test">
+                <div class="view-header">
+                    <h2 class="view-title">快速测试</h2>
+
+                </div>
+
+                <div class="card">
+                    <div class="form-group">
+                        <label class="form-label">测试 TAG</label>
+                        <div class="input-row">
+                            <input id="sd-draw-test-prompt" class="input" type="text" placeholder="1girl, smile, upper body, simple background">
+                            <button id="sd-draw-test-generate" class="btn btn-primary" type="button"><i class="fa-solid fa-play"></i> 生成</button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">负向 TAG</label>
+                        <textarea id="sd-draw-test-negative" class="input" rows="2" placeholder="可选，测试时会和当前预设的负向固定一起使用"></textarea>
+                    </div>
+                    <div id="sd-draw-test-result" class="preview-box"></div>
+                </div>
+
+                <div class="tip-box">
+                    <i class="fa-solid fa-lightbulb"></i>
+                    <div>
+                        <div data-draw-usage=""></div>
+                        <div>小白X会先分析当前楼层，再把结果组装成 SD 出图参数。</div>
+                        <div>本页填写的参数和固定 TAG 会直接发给 SD API；WebUI 网页输入框不会参与这次出图。</div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="view" data-sd-view-panel="api">
+                <div class="view-header">
+                    <h2 class="view-title">API 配置</h2>
+
+                </div>
+
+                <fieldset id="sd-api-form" class="card" style="min-width:0;margin:0;">
+                    <div id="sd-api-presets" class="api-preset-list"></div>
+                    <div class="form-group">
+                        <label class="form-label">SD WebUI 地址</label>
+                        <div class="input-row">
+                            <input id="sd-draw-host" class="input" type="text" placeholder="http://127.0.0.1:7860">
+                            <button id="sd-draw-test" class="btn"><i class="fa-solid fa-plug"></i> 测试连接</button>
+                        </div>
+                        <p class="form-hint">填写酒馆服务器能访问到的地址。酒馆在 VPS、SD 在本机时，需要内网穿透、组网或公网地址。</p>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">认证信息</label>
+                            <input id="sd-draw-auth" class="input" type="text" placeholder="可选，Basic Auth: user:pass">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">超时时间 (毫秒)</label>
+                            <input id="sd-draw-timeout" class="input" type="number" min="10000" step="1000">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="check-row"><input id="sd-use-image-backend-jobs" type="checkbox"> 使用小白X后台任务（场景分析 + 批量出图）</label>
+                        <div id="sd-backend-guide" class="hidden"></div>
+                    </div>
+                    <div class="btn-group" style="margin-top:16px;">
+                        <button id="sd-draw-save" class="btn btn-primary"><i class="fa-solid fa-floppy-disk"></i> 保存</button>
+                        <button id="sd-draw-refresh-options" class="btn"><i class="fa-solid fa-rotate"></i> 拉取模型 / 采样器</button>
+                    </div>
+                    <div id="sd-draw-api-status" class="status-text">当前由酒馆连接 SD WebUI。</div>
+                </fieldset>
+            </section>
+
+            <section class="view" data-sd-view-panel="params">
+                <div class="view-header">
+                    <h2 class="view-title">绘图参数</h2>
+
+                </div>
+
+                <div class="preset-bar">
+                    <select id="sd-draw-preset-select" class="input"></select>
+                    <div class="btn-group">
+                        <button id="sd-draw-preset-add" class="btn btn-icon" type="button" title="新建"><i class="fa-solid fa-plus"></i></button>
+                        <button id="sd-draw-preset-rename" class="btn btn-icon" type="button" title="重命名"><i class="fa-solid fa-pen"></i></button>
+                        <button id="sd-draw-preset-save" class="btn btn-primary" type="button" title="保存"><i class="fa-solid fa-floppy-disk"></i></button>
+                        <button id="sd-draw-preset-delete" class="btn btn-danger btn-icon" type="button" title="删除"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                    <div id="sd-draw-params-status" class="status-text inline-status"></div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">全局标签</div>
+                    <div class="form-group">
+                        <label class="form-label">正向固定</label>
+                        <textarea id="sd-draw-positive-prefix" class="input" rows="3" placeholder="masterpiece, best quality..."></textarea>
+                        <p class="form-hint">API 出图不会读取 WebUI 网页上的 tag，请把正向固定 tag 填在这里。</p>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label">负向固定</label>
+                        <textarea id="sd-draw-negative-prefix" class="input" rows="3" placeholder="lowres, bad anatomy..."></textarea>
+                        <p class="form-hint">API 出图不会读取 WebUI 网页上的 tag，请把负向固定 tag 填在这里。</p>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">场景规划</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">要求出图数</label>
+                            <input id="sd-draw-max-images" class="input" type="number" min="0" step="1" placeholder="2">
+                            <p class="form-hint">0 表示不指定；大于 0 时要求 LLM 规划这个数量的图片。</p>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">单图最大角色数</label>
+                            <input id="sd-draw-max-chars" class="input" type="number" min="0" step="1" placeholder="0">
+                            <p class="form-hint">0 表示不指定；大于 0 时每张图最多保留这么多角色。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">模型与采样</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">模型</label>
+                            <select id="sd-draw-model" class="input">
+                                <option value="">不切换后端已加载模型</option>
+                            </select>
+                            <p class="form-hint">不选择模型时只是不发送切换模型指令；不是读取 WebUI 网页选择。</p>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">采样器</label>
+                            <select id="sd-draw-sampler" class="input">
+                                <option value="">不切换后端采样器</option>
+                            </select>
+                            <p class="form-hint">建议选择一个采样器；未拉取前默认 Euler a。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">尺寸与参数</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">尺寸预设</label>
+                            <select id="sd-draw-size-preset" class="input">
+                                <option value="832x1216">832 × 1216 竖图</option>
+                                <option value="1216x832">1216 × 832 横图</option>
+                                <option value="1024x1024">1024 × 1024 方图</option>
+                                <option value="768x1280">768 × 1280 竖图</option>
+                                <option value="1280x768">1280 × 768 横图</option>
+                                <option value="custom">自定义...</option>
+                            </select>
+                            <div id="sd-draw-custom-size" class="input-row hidden" style="margin-top:6px;">
+                                <input id="sd-draw-width" class="input" type="number" min="64" max="2048" step="8" placeholder="宽度">
+                                <input id="sd-draw-height" class="input" type="number" min="64" max="2048" step="8" placeholder="高度">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">Steps / CFG / Seed</label>
+                            <div class="input-row">
+                                <input id="sd-draw-steps" class="input" type="number" min="1" max="150" step="1" placeholder="28">
+                                <input id="sd-draw-cfg" class="input" type="number" min="1" max="30" step="0.5" placeholder="7">
+                                <input id="sd-draw-seed" class="input" type="number" step="1" placeholder="-1">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">批量数量 / 批次数</label>
+                            <div class="input-row">
+                                <input id="sd-draw-batch-size" class="input" type="number" min="1" max="16" step="1" placeholder="1">
+                                <input id="sd-draw-batch-count" class="input" type="number" min="1" max="16" step="1" placeholder="1">
+                            </div>
+                            <p class="form-hint">分别对应 SD API 的 batch_size 和 n_iter；显存不够时请保持 1 / 1。</p>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">Clip Skip</label>
+                            <input id="sd-draw-clip-skip" class="input" type="number" min="1" max="12" step="1" placeholder="1">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">常用开关</label>
+                            <div class="input-row">
+                                <label class="check-row"><input id="sd-draw-restore-faces" type="checkbox"> 修复面部</label>
+                                <label class="check-row"><input id="sd-draw-tiling" type="checkbox"> 平铺</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="check-row"><input id="sd-draw-hires-enabled" type="checkbox"> 启用 Hires.fix</label>
+                            <p class="form-hint">需要 SD WebUI 后端支持；默认关闭，避免显存压力。</p>
+                        </div>
+                    </div>
+                    <div id="sd-draw-hires-options" class="form-row hidden">
+                        <div class="form-group">
+                            <label class="form-label">放大倍数</label>
+                            <input id="sd-draw-hr-scale" class="input" type="number" min="1" max="4" step="0.1" placeholder="1.5">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">放大算法</label>
+                            <input id="sd-draw-hr-upscaler" class="input" type="text" placeholder="Latent">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">重绘幅度</label>
+                            <input id="sd-draw-denoising" class="input" type="number" min="0" max="1" step="0.01" placeholder="0.45">
+                        </div>
+                    </div>
+                    <p class="form-hint">小白X会把本预设参数发送给 SD API；请在这里配置基础参数，WebUI 网页输入框不会参与。</p>
+                </div>
+            </section>
+
+            <section class="view" data-sd-view-panel="llm">
+                <div class="view-header">
+                    <h2 class="view-title">Agent API 配置</h2>
+
+                </div>
+
+                <div id="sd-agent-settings-surface" class="draw-agent-settings-surface xb-agent-settings-surface">
+                    <div class="draw-agent-settings-state"><i class="fa-solid fa-spinner fa-spin"></i><span>正在读取共享 Agent 主预设…</span></div>
+                </div>
+
+                <div class="card" style="margin-top:12px;">
+                    <div class="card-title">失败自动重试</div>
+                    <div class="planner-retry-row">
+                        <label for="sd-planner-retries">失败重试次数：</label>
+                        <input id="sd-planner-retries" type="number" class="input" min="0" max="10" step="1" value="3" inputmode="numeric">
+                        <span>次</span>
+                    </div>
+                    <p class="form-hint" data-planner-retry-hint></p>
+                </div>
+            </section>
+
+            <section class="view" data-sd-view-panel="prompts">
+                <div class="view-header">
+                    <h2 class="view-title">提示词模板</h2>
+
+                </div>
+
+                <div class="preset-bar">
+                    <select id="sd-prompt-preset-select" class="input"></select>
+                    <div class="btn-group">
+                        <button id="sd-prompt-preset-add" class="btn btn-icon" type="button" title="新建"><i class="fa-solid fa-plus"></i></button>
+                        <button id="sd-prompt-preset-rename" class="btn btn-icon" type="button" title="重命名"><i class="fa-solid fa-pen"></i></button>
+                        <button id="sd-prompt-preset-save" class="btn btn-primary" type="button" title="保存"><i class="fa-solid fa-floppy-disk"></i></button>
+                        <label class="btn btn-icon" title="导入为新预设" style="cursor:pointer;"><i class="fa-solid fa-download"></i><input type="file" id="sd-prompt-preset-import" accept=".json" style="display:none;"></label>
+                        <button id="sd-prompt-preset-export" class="btn btn-icon" type="button" title="导出当前预设"><i class="fa-solid fa-upload"></i></button>
+                        <button id="sd-prompt-preset-delete" class="btn btn-danger btn-icon" type="button" title="删除"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                    <div id="sd-prompt-preset-status" class="status-text inline-status"></div>
+                </div>
+
+                <details name="sd-prompt-content" class="draw-disclosure prompt-text-section"><summary>开场与视角</summary>
+                    <div class="prompt-card-header">
+
+                        <button class="btn btn-sm" id="sd-prompt-reset-system" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认</button>
+                    </div>
+                    <p class="form-hint">规划器是谁、要做什么、正文用什么视角写成。第一人称预设在这里说明 &lt;user&gt; 是相机、默认不出镜。</p>
+                    <textarea aria-label="开场与视角" id="sd-prompt-system" class="prompt-textarea" rows="8"></textarea>
+                </details>
+
+                <details name="sd-prompt-content" class="draw-disclosure prompt-text-section"><summary>模型 Tag 指南</summary>
+                    <div class="prompt-card-header">
+
+                        <button class="btn btn-sm" id="sd-prompt-reset-guide" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认</button>
+                    </div>
+                    <p class="form-hint">Stable Diffusion WebUI 认哪些 tag、权重和语法怎么写。</p>
+                    <textarea aria-label="模型 Tag 指南" id="sd-prompt-guide" class="prompt-textarea" rows="8"></textarea>
+                </details>
+
+                <details name="sd-prompt-content" class="draw-disclosure prompt-text-section"><summary>场景规则</summary>
+                    <div class="prompt-card-header">
+
+                        <button class="btn btn-sm" id="sd-prompt-reset-format" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认</button>
+                    </div>
+                    <p class="form-hint">画什么、怎么画：分级、构图、角色外貌与服装、动作、光影、物理约束与内容偏好。</p>
+                    <textarea aria-label="场景规则" id="sd-prompt-format" class="prompt-textarea" rows="8"></textarea>
+                </details>
+
+                <div class="action-status-row">
+                    <div class="btn-group">
+                        <button id="sd-prompts-save" class="btn btn-primary" type="button"><i class="fa-solid fa-floppy-disk"></i> 保存到当前预设</button>
+                        <button id="sd-prompts-reset-all" class="btn btn-danger" type="button"><i class="fa-solid fa-rotate-left"></i> 全部恢复默认</button>
+                    </div>
+                    <div id="sd-prompts-status" class="status-text"></div>
+                </div>
+
+                <div data-draw-shared-section="filter"></div>
+
+                <details class="card prompt-advanced-card">
+                    <summary class="prompt-card-header">
+                        <div class="card-title"><i class="fa-solid fa-link"></i> 请求结构</div>
+                        <span class="chain-toggle-icon" aria-hidden="true"></span>
+                    </summary>
+                    <p class="form-hint">实际请求由 1 条 system、1 条 user 和 1 个工具组成；点击各段查看内容，工具一节列出模型读到的字段说明。</p>
+                    <div id="sd-prompt-chain" class="prompt-chain-container"></div>
+                </details>
+
+                <details class="card prompt-advanced-card">
+                    <summary class="prompt-card-header">
+                        <div class="card-title"><i class="fa-solid fa-code"></i> 最近请求记录</div>
+                        <span class="chain-toggle-icon" aria-hidden="true"></span>
+                    </summary>
+                    <p class="form-hint">最近几次场景分析的请求与模型返回，默认成功和失败都列出；勾选“只看失败”只列失败的。</p>
+                    <div class="btn-group" style="margin-top:8px;">
+                        <button id="sd-llm-request-refresh" class="btn btn-sm" type="button">刷新最近请求</button>
+                    </div>
+                    <div id="sd-llm-request-preview"></div>
+                </details>
+            </section>
+
+            <section class="view" data-sd-view-panel="worldbook" data-draw-shared-section="worldbook">
+            </section>
+
+            <section class="view wide" data-sd-view-panel="characters" data-draw-shared-section="characters">
+            </section>
+
+            <section class="view wide" data-sd-view-panel="gallery" data-draw-shared-section="gallery">
+            </section>
+        </main>
+    </div>
+
+    <nav class="mobile-nav">
+        <div class="mobile-nav-inner">
+            <div tabindex="0" role="button" class="mobile-nav-item active" data-sd-view="test"><i class="fa-solid fa-flask"></i><span>测试</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item" data-sd-view="api"><i class="fa-solid fa-key"></i><span>API</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item" data-sd-view="params"><i class="fa-solid fa-sliders"></i><span>参数</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item" data-sd-view="llm"><i class="fa-solid fa-robot"></i><span>Agent</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item sd-advanced-only" data-sd-view="prompts"><i class="fa-solid fa-file-code"></i><span>提示词</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item" data-sd-view="worldbook"><i class="fa-solid fa-book-atlas"></i><span>世界书</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item" data-sd-view="characters"><i class="fa-solid fa-user-group"></i><span>角色</span></div>
+            <div tabindex="0" role="button" class="mobile-nav-item" data-sd-view="gallery"><i class="fa-solid fa-images"></i><span>图片</span></div>
+        </div>
+    </nav>
+</div>
+</body>
+</html>
