@@ -425,8 +425,7 @@ test('native NovelAI body delivery replaces the marker and keeps independent cha
     h.ctx.chat[0].mes += '\n' + marker;
     h.body(0).textContent = h.ctx.chat[0].mes;
     await h.emit('MESSAGE_RECEIVED', 0, 'continue'); await h.pump(12);
-    assert.deepEqual(h.counters.requests, []);
-    h.body(0).querySelector('[data-xb-draw-tag-action]').click(); await h.pump(12);
+    await h.emit('MESSAGE_RECEIVED', 0, 'continue'); await h.pump(12);
     assert.deepEqual(h.counters.requests, [{ messageId: 0, tags: 'garden' }]);
     assert.equal(h.ctx.chat[0].mes.includes(marker), false);
     const [result] = await h.api.getPreviewsForMessage(h.ctx.chatId, 0);

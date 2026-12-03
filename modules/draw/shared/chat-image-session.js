@@ -172,7 +172,11 @@ export function createChatImageSession({ context, provider, changed, report, aut
             // DICE's makeFirst listener has already applied its current body.
             const candidates = parseChatImageTags(source, getSharedMessageFilterRules()).filter(tag => tag.end > initialBody.length);
             // 手动生图模式：新标签不自动接管，留在「待手动生成」状态，由用户逐张点击提交。
-            if (candidates.length && provider() !== 'novelai' && autoGenerate()) await claim(ctx, index, candidates, true);
+            if (!candidates.length || !autoGenerate()) return;
+            const automaticCandidates = provider() === 'novelai'
+                ? candidates.filter(candidate => candidate.novelAI || candidate.error)
+                : candidates;
+            if (automaticCandidates.length) await claim(ctx, index, automaticCandidates, true);
         },
         view(message, index, candidate) {
             if (candidate.error) return { phase: 'failed', label: candidate.error };
@@ -184,7 +188,7 @@ export function createChatImageSession({ context, provider, changed, report, aut
             }
             if (observation && validTarget(context(), observation, index)
                 && candidate.end > observation.initialBody.length) return { phase: 'streaming', label: DRAW_SLOT_COPY.waiting };
-            if (provider() === 'novelai' || autoGenerate() === false) return { phase: 'unclaimed', label: DRAW_SLOT_COPY.manualWaiting, action: DRAW_SLOT_COPY.generate };
+            if ((provider() === 'novelai' && !candidate.novelAI) || autoGenerate() === false) return { phase: 'unclaimed', label: DRAW_SLOT_COPY.manualWaiting, action: DRAW_SLOT_COPY.generate };
             return { phase: 'unclaimed', label: DRAW_SLOT_COPY.unclaimed, action: DRAW_SLOT_COPY.generate };
         },
         async retry({ ctx, message, messageId, source, swipeIndex, candidate }) {
