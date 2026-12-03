@@ -11,6 +11,7 @@ import { createLicenseSupplementPlugin } from './scripts/build/license-supplemen
 
 const posix = value => value.replaceAll('\\', '/');
 const inside = value => { const resolved = path.resolve(value); return resolved === root || resolved.startsWith(`${root}${path.sep}`); };
+const browserPluginPath = '/public/scripts/extensions/third-party/LittleWhiteBox';
 const browserLicense = 'THIRD-PARTY-LICENSES.md';
 
 export default defineConfig({
@@ -24,10 +25,14 @@ export default defineConfig({
             if (path.resolve(config.build.outDir) !== path.join(outputRoot, 'dist')) throw new Error('Browser output must stay in the unified build staging directory.');
         },
         resolveId(source, importer) {
-            if (!importer || !source.startsWith('.')) return;
+            if (!importer || !source.startsWith('.') || posix(importer).includes('/node_modules/')) return;
             let resolved = path.resolve(path.dirname(importer.split('?')[0]), source.split('?')[0]);
             // Keep the marker intact on Linux as well as Windows until generateBundle rewrites it.
-            if (!inside(resolved)) return { id: `/__st__/${posix(path.relative(path.resolve(root, '../../../../..'), resolved))}`, external: 'absolute' };
+            if (!inside(resolved)) {
+                const virtualImporter = path.posix.join(browserPluginPath, posix(path.relative(root, importer.split('?')[0])));
+                const hostPath = path.posix.resolve(path.posix.dirname(virtualImporter), source.split('?')[0]);
+                return { id: '/__st__' + hostPath, external: 'absolute' };
+            }
             if (fs.existsSync(path.join(outputRoot, path.relative(root, resolved)))) return posix(resolved);
             if (resolved.endsWith('.js') && fs.existsSync(resolved.slice(0, -3) + '.ts')) return posix(resolved.slice(0, -3) + '.ts');
         },
@@ -65,7 +70,7 @@ export default defineConfig({
             };
             for (const chunk of chunks) {
                 // All emitted JS lives exactly one directory under dist.
-                chunk.code = chunk.code.replaceAll(/(["'])\/__st__\/([^"']+)\1/g, (_match, quote, target) => `${quote}${posix(path.relative(path.resolve(root, 'dist', path.dirname(chunk.fileName)), path.resolve(root, '../../../../..', target)))}${quote}`);
+                chunk.code = chunk.code.replaceAll(/(["'])\/__st__\/([^"']+)\1/g, (_match, quote, target) => `${quote}${path.posix.relative(path.posix.join(browserPluginPath, 'dist', path.posix.dirname(chunk.fileName)), '/' + target)}${quote}`);
                 if (chunk.isEntry) manifest.entries[chunk.name] = { file: chunk.fileName, css: cssFor(chunk) };
                 manifest.resources[chunk.fileName] = { imports: chunk.imports.filter(file => bundle[file]), dynamicImports: chunk.dynamicImports.filter(file => bundle[file]), css: cssFor(chunk) };
                 audit[chunk.fileName] = Object.keys(chunk.modules).filter(id => inside(id)).map(id => posix(path.relative(root, id)));
