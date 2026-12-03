@@ -170,7 +170,7 @@ import {
     NOVEL_PROMPT_GUIDES,
 } from "./novel-model-capabilities.js";
 import { NovelV5RequestError, V5_QUALITY_IDS, V5_UC_IDS } from "./novel-v5-request.js";
-import { compile as compileNovelScenePlan, compileNovelImageRequest, getNovelVibeNames, getPotentialNovelReferenceFiles, getSelectedNovelReferenceFiles } from "./compiler.js";
+import { compile as compileNovelScenePlan, compileNovelImageRequest, getNovelVibeNames, getPotentialNovelReferenceFiles, getSelectedNovelReferenceFiles, joinNovelScene } from "./compiler.js";
 import { readNovelV5ErrorText, readNovelV5FinalImage, readNovelV5FinalImages, NovelV5StreamError } from "./novel-v5-stream.js";
 import { isNovelFixedDrawSize } from '../../shared/draw-size.js';
 import { validateDrawInput } from '../../shared/public-api.js';
@@ -2415,7 +2415,7 @@ export const novelPublicGeneration = {
             }
             vibeReferences = await ensurePresetVibeReady(settings, { ...preset, params }, { signal });
             prepared = prepareNovelImageRequest({
-                scene: joinTags(request.positivePrefix ?? preset.positivePrefix, request.prompt),
+                scene: joinNovelScene(request.positivePrefix ?? preset.positivePrefix, request.prompt),
                 negativePrompt: request.negativePrompt ?? preset.negativePrefix ?? '',
                 characterPrompts: request.characterPrompts || [], params,
                 vibeReferences,
@@ -2869,7 +2869,7 @@ async function saveEditedTags(container) {
     try {
         const { notice } = await persistCardTagEdits(container, (tags, characters, record) => {
             const preset = getActiveParamsPreset();
-            return { positive: joinTags(preset?.positivePrefix, tags),
+            return { positive: joinNovelScene(preset?.positivePrefix, tags),
                 negativePrompt: record?.negativePrompt ?? preset?.negativePrefix ?? '' };
         });
         observeBackgroundTask(toggleEditPanel(container, false), { source: import.meta.url, operation: 'saveEditedTags' });
@@ -3383,14 +3383,8 @@ async function loadBodyRegistryProfiles(ctx, messageId, swipeIndex, tasks) {
     const declarations = tasks.flatMap(task => task.novelBody
         ? task.characterPrompts.filter(slot => slot.profile) : []);
     const store = await bodyRegistry.load(owner, identity);
-    const previous = deriveRegistryState(store, { activeSwipes, upToMessageId: messageId }).profiles;
     const additions = [];
     for (const { characterId, profile } of declarations) {
-        const existing = previous.get(characterId);
-        if (existing?.identity.canonical_name && existing.identity.canonical_name !== profile.canonical_name
-            && !existing.identity.aliases.includes(profile.canonical_name)) {
-            throw new Error(`人物档案 ID 与名字冲突：${characterId}`);
-        }
         const matching = store.events.some(event => event.character_id === characterId
             && event.source_type === 'ai_declaration'
             && event.provenance.source_message_id === messageId
@@ -4165,7 +4159,7 @@ async function handleFrameMessage(event) {
                 if (opPayload.operation === 'precise-reference') {
                     const seed = createNovelRequestSeed(params);
                     const prepared = prepareNovelImageRequest({
-                        scene: joinTags(preset?.positivePrefix || '', opPayload.scene || ''),
+                        scene: joinNovelScene(preset?.positivePrefix || '', opPayload.scene || ''),
                         negativePrompt: opPayload.negativePrompt ?? preset?.negativePrefix ?? '',
                         characterPrompts: [],
                         params,
@@ -4213,7 +4207,7 @@ async function handleFrameMessage(event) {
                         ...(opPayload.height ? { height: opPayload.height } : {}),
                     },
                     model: opPayload.model || params.model,
-                    scene: joinTags(preset?.positivePrefix || '', opPayload.scene || ''),
+                    scene: joinNovelScene(preset?.positivePrefix || '', opPayload.scene || ''),
                     negativePrompt: opPayload.negativePrompt ?? preset?.negativePrefix ?? '',
                 };
 
@@ -5334,7 +5328,7 @@ async function handleFrameMessage(event) {
                 const settings = cloneSettingsObject(getRuntimeSettings());
                 const vibeReferences = await ensurePresetVibeReady(settings, preset);
                 const tags = (typeof data.tags === 'string' && data.tags.trim()) ? data.tags.trim() : '1girl, smile';
-                const scene = joinTags(preset?.positivePrefix, tags);
+                const scene = joinNovelScene(preset?.positivePrefix, tags);
                 const request = {
                     scene, characterPrompts: [], negativePrompt: preset?.negativePrefix || '',
                     params: preset?.params || {}, vibeReferences, generationConfig: settings,

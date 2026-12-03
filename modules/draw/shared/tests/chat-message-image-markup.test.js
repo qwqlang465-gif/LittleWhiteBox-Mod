@@ -170,7 +170,10 @@ test('body character archive links apply durable visuals and keep transient posi
         current_state: { current_outfit: 'green scarf', expression: 'frowning', pose: 'seated' },
     };
     const task = { ...marker.novelAI, novelBody: true };
-    assert.throws(() => compileNovelPromptForTask(task), /找不到/);
+    assert.deepEqual(compileNovelPromptForTask(task).characterPrompts, [{ prompt: 'running', uc: '' }]);
+    assert.throws(() => compileNovelPromptForTask({
+        ...task, characterPrompts: [{ characterId: 'missing', prompt: '' }],
+    }), /缺少正面提示词/);
     const compiled = compileNovelPromptForTask(task, { registryProfiles: new Map([['char_001', profile]]) });
     assert.deepEqual(compiled.characterPrompts, [{ prompt: 'amber eyes, green scarf, running', uc: '' }]);
 });
@@ -195,4 +198,31 @@ test('matches structured instructions split by SillyTavern quote highlighting', 
     assert.equal(matched[0].marker, marker);
     assert.equal(matched[0].offset, 7);
     assert.equal(matched[0].endNode.nodeValue.slice(0, matched[0].endOffset), '}[/nai-json]');
+});
+
+test('normalizes nullable fields and decimal strings in an indented standalone body directive', () => {
+    const marker = '[nai-json]{"positive":"garden","negative":null,"params":{"seed":"42","steps":null},"characters":[{"center":{"x":"0.35","y":".5"},"profile":{"name":"A","aliases":[null," ","A Cat"],"outfit":null},"characterId":"cat"}]}[/nai-json]';
+    const [item] = parseChatImageTags('    ' + marker);
+    assert.deepEqual(item.novelAI.bodyParams, { seed: 42 });
+    assert.deepEqual(item.novelAI.characterPrompts[0].center, { x: 0.35, y: 0.5 });
+    assert.deepEqual(item.novelAI.characterPrompts[0].profile.aliases, ['A Cat']);
+    assert.equal(item.novelAI.negativePrompt, '');
+    assert.equal(parseChatImageTags('    example ' + marker).length, 0);
+    for (const seed of [true, '', 'NaN', '4294967296']) {
+        const [invalid] = parseChatImageTags('[nai-json]' + JSON.stringify({ positive: 'garden', params: { seed } }) + '[/nai-json]');
+        assert.match(invalid.error, /seed/);
+    }
+    assert.match(parseChatImageTags('[nai-json]{"positive":"garden","apiKey":null}[/nai-json]')[0].error, /apiKey/);
+});
+
+test('preserves dialogue punctuation and removes only unweighted copies of profile tags', async () => {
+    const { compileNovelPromptForTask } = await import('../../providers/novelai/compiler.js');
+    const task = { novelBody: true, scene: 'comic， close-up\nText: 来吧，猫、狗！', characterPrompts: [
+        { characterId: 'cat', prompt: 'gray fur, 1.2::gray fur::, running' },
+    ] };
+    const profile = { core_visual: { other_visual_traits: 'gray fur' }, current_state: {} };
+    const compiled = compileNovelPromptForTask(task, { positivePrefix: 'watercolor', registryProfiles: new Map([['cat', profile]]) });
+    assert.equal(compiled.scene, 'watercolor, comic, close-up\nText: 来吧，猫、狗！');
+    assert.equal(compiled.characterPrompts[0].prompt, 'gray fur, 1.2::gray fur::, running');
+
 });

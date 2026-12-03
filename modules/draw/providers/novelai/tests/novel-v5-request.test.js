@@ -187,3 +187,17 @@ test('V5 Full Medium enforces the sampler and steps and leaves out custom negati
     assert.equal(parameters.characterPrompts[0].uc, '');
     assert.equal(parameters.v4_prompt.caption.char_captions[0].char_caption, 'red hat');
 });
+
+test('disables coordinates only when all V5 slots omit explicit centers', () => {
+    const prompts = [{ prompt: 'cat', uc: 'hat' }, { prompt: 'dog', uc: 'scarf', center: null }];
+    for (const explicit of [false, true]) {
+        const characterPrompts = explicit ? [...prompts, { prompt: 'bird', center: { x: 0.8, y: 0.2 } }] : prompts;
+        const { parameters } = buildNovelV5RequestBody({ scene: 'garden', characterPrompts,
+            params: { model: NOVEL_MODEL_IDS.V5_FULL }, seed: 1 });
+        assert.equal(parameters.use_coords, explicit);
+        assert.equal(parameters.v4_prompt.use_coords, explicit);
+        assert.deepEqual(parameters.characterPrompts[0].center, { x: 0.5, y: 0.5 });
+        assert.deepEqual(parameters.v4_negative_prompt.caption.char_captions[0].centers,
+            parameters.v4_prompt.caption.char_captions[0].centers);
+    }
+});

@@ -437,3 +437,14 @@ test('legacy in-message order survives append and invalid swipe cannot delete th
     deleteMessageEvents(store, 1, 'invalid');
     assert.equal(store.events.length, 6);
 });
+
+test('keeps canonical identity and records subsequent AI names as limited aliases', () => {
+    const store = createEmptyRegistryStore('name-variation');
+    for (const [index, canonical_name] of ['漩涡鸣人', '鸣人', 'Uzumaki Naruto', '鸣人'].entries()) {
+        recordRegistryEvent(store, { character_id: 'naruto', source_type: 'ai_declaration',
+            source_message_id: index, payload: { canonical_name } });
+    }
+    const { identity } = deriveRegistryState(store).profiles.get('naruto');
+    assert.equal(identity.canonical_name, '漩涡鸣人');
+    assert.deepEqual(identity.aliases, ['鸣人', 'Uzumaki Naruto']);
+});

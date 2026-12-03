@@ -148,15 +148,16 @@ function applyEventToState(profilesMap, conflicts, event) {
     if (payload.species && (profile.identity.species === 'unknown' || rank >= AUTHORITY_RANK.user_correction)) {
         profile.identity.species = String(payload.species).trim();
     }
-    if (Array.isArray(payload.aliases)) {
-        for (const alias of payload.aliases) {
-            const clean = String(alias || '').trim();
-            if (clean && !profile.identity.aliases.some((a) => norm(a) === norm(clean))) {
-                profile.identity.aliases.push(clean);
-            }
+    const aliases = Array.isArray(payload.aliases) ? [...payload.aliases] : [];
+    if (source_type === 'ai_declaration' && payload.canonical_name) aliases.unshift(payload.canonical_name);
+    for (const alias of aliases) {
+        if (source_type === 'ai_declaration' && profile.identity.aliases.length >= 12) break;
+        const clean = String(alias || '').trim();
+        if (clean && norm(clean) !== norm(profile.identity.canonical_name)
+            && !profile.identity.aliases.some(existing => norm(existing) === norm(clean))) {
+            profile.identity.aliases.push(clean);
         }
     }
-
     // Core visual fields obey strict authority & conflict protection
     const corePatch = payload.core_visual || {};
     for (const field of CORE_VISUAL_FIELDS) {

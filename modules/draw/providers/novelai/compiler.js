@@ -1,6 +1,6 @@
 import { isNovelFixedDrawSize } from '../../shared/draw-size.js';
 import { createIdentifier as createVibeCacheKey } from '../../../../shared/common/identifier.js';
-import { assembleCharacterPrompts, joinTags } from '../../shared/character-prompts.js';
+import { assembleCharacterPrompts, joinTags, removeDuplicateTags } from '../../shared/character-prompts.js';
 import { getNovelModelCapability, isNovelV5Model, supportsNovelCharacterReference } from './novel-model-capabilities.js';
 import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-request-config.js';
 import { buildNovelV5RequestBody } from './novel-v5-request.js';
@@ -222,11 +222,21 @@ function mergeNovelRegistryCharacter(slot, profiles) {
     const { characterId, profile: _declaration, ...prompt } = slot;
     if (characterId === undefined) return prompt;
     const profile = profiles?.get(characterId);
-    if (!profile) throw new Error(`找不到当前聊天的人物档案：${characterId}`);
+    if (!profile) console.warn(`找不到当前聊天的人物档案：${characterId}`);
+    if (!profile) return prompt;
     const fixed = Object.values(profile.core_visual);
     const state = profile.current_state;
     const inherited = [state.current_outfit, state.current_hairstyle, state.injuries, state.age_stage, state.transformation];
-    return { ...prompt, prompt: joinTags(...fixed, ...inherited, prompt.prompt) };
+    const archived = joinTags(...fixed, ...inherited);
+    return { ...prompt, prompt: joinTags(archived, removeDuplicateTags(prompt.prompt, archived)) };
+}
+
+export function joinNovelScene(prefix, scene) {
+    const source = String(scene ?? '');
+    const textStart = source.search(/\bText\s*:/i);
+    if (textStart < 0) return joinTags(prefix, source);
+    const visual = joinTags(prefix, source.slice(0, textStart));
+    return (visual ? visual + '\n' : '') + source.slice(textStart);
 }
 
 export function compileNovelPromptForTask(task, recipe = {}) {
@@ -235,8 +245,12 @@ export function compileNovelPromptForTask(task, recipe = {}) {
             ? mergeNovelRegistryCharacter(slot, recipe.registryProfiles) : slot)
         : assembleCharacterPrompts(task?.chars || [], recipe.knownCharacters || [], { acceptGrid: false, resolvedForms: task?.resolvedForms })
             .map(({ prompt, uc, center }) => ({ prompt, uc, center }));
+    if (task?.novelBody && !task.bodyOperation && !task.scene?.trim()
+        && !characterPrompts.some(slot => slot.prompt?.trim())) {
+        throw new Error('找不到可用的人物档案正面词，正文绘图指令缺少正面提示词');
+    }
     return {
-        scene: joinTags(recipe.positivePrefix, task?.scene),
+        scene: joinNovelScene(recipe.positivePrefix, task?.scene),
         negativePrompt: task?.novelBody ? joinTags(recipe.negativePrefix, task.negativePrompt)
             : String(task?.negativePrompt ?? recipe.negativePrefix ?? ''),
         characterPrompts,

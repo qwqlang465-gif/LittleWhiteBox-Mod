@@ -169,6 +169,7 @@ export function buildNovelV5RequestBody({ scene, characterPrompts = [], negative
         negativePrompt,
     );
     const centers = characterPrompts.map((character, index) => normalizeCharacterCenter(character.center, index));
+    const useCoords = characterPrompts.some(character => character?.center != null);
     const charCaptions = characterPrompts.map((character, index) => ({
         char_caption: String(character?.prompt || ''),
         centers: [centers[index]],
@@ -199,7 +200,7 @@ export function buildNovelV5RequestBody({ scene, characterPrompts = [], negative
             add_original_image: true,
             ...(!medium && { cfg_rescale: cfgRescale }),
             legacy_v3_extend: false,
-            use_coords: true,
+            use_coords: useCoords,
             legacy_uc: false,
             normalize_reference_strength_multiple: true,
             inpaintImg2ImgStrength: 1,
@@ -217,7 +218,7 @@ export function buildNovelV5RequestBody({ scene, characterPrompts = [], negative
                     base_caption: basePrompt,
                     char_captions: charCaptions,
                 },
-                use_coords: true,
+                use_coords: useCoords,
                 use_order: true,
             },
             ...(!medium && {

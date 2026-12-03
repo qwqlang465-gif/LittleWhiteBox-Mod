@@ -8,3 +8,8 @@ export function createDrawImageSlotRegex(flags = 'gi') {
 export function stripDrawImageSlots(sourceText) {
     return String(sourceText ?? '').replace(createDrawImageSlotRegex(), '');
 }
+
+export function stripDrawSlotsFromPrompt(text) {
+    return text.replace(createDrawImageSlotRegex(), (marker, id) =>
+        /^\[image:[a-z0-9_-]+\]$/i.test(marker) || /^slot-/i.test(id) ? '' : marker);
+}

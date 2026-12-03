@@ -1,3 +1,4 @@
+import { stripDrawSlotsFromPrompt } from './image-marker-syntax.js';
 import { drawNotify } from './draw-toast.js';
 import { getContext } from '../../../../../../extensions.js';
 import { xbLog } from '../../../core/debug-core.js';
@@ -277,6 +278,23 @@ export function initChatMessageImages() {
     events.on(event_types.CHAT_CHANGED, loadChat);
     events.on(event_types.GENERATION_STARTED, (type, _options, dryRun) => session.start(type, dryRun));
     events.on(event_types.GENERATION_AFTER_COMMANDS, (...args) => { if (enabled()) session.observe(...args); });
+    events.on(event_types.GENERATE_AFTER_COMBINE_PROMPTS, data => {
+        if (typeof data?.prompt === 'string') data.prompt = stripDrawSlotsFromPrompt(data.prompt);
+    });
+    events.on(event_types.CHAT_COMPLETION_PROMPT_READY, data => {
+        if (!Array.isArray(data?.chat)) return;
+        for (const [index, message] of data.chat.entries()) {
+            const content = message?.content;
+            if (typeof content === 'string') {
+                const cleaned = stripDrawSlotsFromPrompt(content);
+                if (cleaned !== content) data.chat[index] = { ...message, content: cleaned };
+            } else if (Array.isArray(content) && content.some(part => part?.type === 'text'
+                && typeof part.text === 'string' && part.text !== stripDrawSlotsFromPrompt(part.text))) {
+                data.chat[index] = { ...message, content: content.map(part => part?.type === 'text' && typeof part.text === 'string'
+                    ? { ...part, text: stripDrawSlotsFromPrompt(part.text) } : part) };
+            }
+        }
+    });
     events.on(event_types.GENERATE_AFTER_DATA, (_data, dryRun) => session.requesting(dryRun));
     events.on(event_types.GENERATION_STOPPED, () => session.stop());
     events.on(event_types.MESSAGE_DELETED, () => session.deleted());

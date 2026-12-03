@@ -20,6 +20,9 @@ function bodyResourceId(value) {
 }
 
 function bodyNumber(value, name, min, max, integer = false) {
+    if (typeof value === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) {
+        value = Number(value);
+    }
     if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
         throw new RangeError(`正文绘图参数 ${name} 超出范围`);
     }
@@ -48,8 +51,9 @@ function parseBodyOperation(value) {
     if (noise !== undefined) result.noise = bodyNumber(noise, 'noise', 0, 0.99);
     if (defry !== undefined) result.defry = bodyNumber(defry, 'defry', 0, 5, true);
     if (declaredBlurSigma !== undefined) {
-        if (![0, 0.3, 0.35, 0.4, 0.45, 0.5].includes(declaredBlurSigma)) throw new RangeError('不支持的 declaredBlurSigma');
-        result.declaredBlurSigma = declaredBlurSigma;
+        const sigma = bodyNumber(declaredBlurSigma, 'declaredBlurSigma', 0, 0.5);
+        if (![0, 0.3, 0.35, 0.4, 0.45, 0.5].includes(sigma)) throw new RangeError('不支持的 declaredBlurSigma');
+        result.declaredBlurSigma = sigma;
     }
     return result;
 }
@@ -71,13 +75,16 @@ function parseBodyProfile(profile, allowFields, prompt) {
     allowFields(profile, ['name', 'species', 'aliases', 'appearance', 'outfit', 'form', 'injuries']);
     const name = prompt(profile.name).trim();
     if (!name || name.length > 120) throw new TypeError('档案 name 必须为 1 到 120 字符');
-    if (profile.aliases !== undefined && (!Array.isArray(profile.aliases) || profile.aliases.length > 12)) {
+    const aliases = Array.isArray(profile.aliases)
+        ? profile.aliases.filter(alias => alias !== null && !(typeof alias === 'string' && !alias.trim()))
+        : profile.aliases;
+    if (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > 12)) {
         throw new TypeError('档案 aliases 必须为最多 12 项的数组');
     }
     return {
         canonical_name: name,
         species: prompt(profile.species),
-        aliases: (profile.aliases || []).map(alias => prompt(alias)),
+        aliases: (aliases || []).map(alias => prompt(alias)),
         core_visual: { other_visual_traits: prompt(profile.appearance) },
         current_state: { current_outfit: prompt(profile.outfit), transformation: prompt(profile.form), injuries: prompt(profile.injuries) },
     };
@@ -89,6 +96,7 @@ function parseNovelBody(raw) {
     function allowFields(object, keys) {
         if (!object || typeof object !== 'object' || Array.isArray(object)) throw new TypeError('正文绘图字段必须为对象');
         for (const key of Object.keys(object)) {
+            if (keys.includes(key) && object[key] === null) delete object[key];
             if (!keys.includes(key)) throw new TypeError(`不支持的正文绘图字段：${key}`);
         }
     }
@@ -127,9 +135,8 @@ function parseNovelBody(raw) {
         }
         if (center !== undefined) {
             allowFields(center, ['x', 'y']);
-            if (![center.x, center.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)) {
-                throw new RangeError('人物坐标必须在 0 到 1 之间');
-            }
+            center.x = bodyNumber(center.x, 'center.x', 0, 1);
+            center.y = bodyNumber(center.y, 'center.y', 0, 1);
         }
         if (character.profile !== undefined && !characterId) throw new TypeError('档案声明需要 characterId');
         return { prompt: prompt(character.positive), uc: prompt(character.negative), ...(center !== undefined && { center }),
@@ -164,7 +171,9 @@ export function parseChatImageTags(value, filterRules = []) {
         if (lineStart && /^(?: {4}|\t)/.test(rest)) {
             const end = source.indexOf('\n', offset);
             const next = end < 0 ? source.length : end + 1;
-            excluded.push([offset, next]); offset = next; continue;
+            const line = source.slice(offset, next).trim();
+            if (!/^\[nai-json\][^\r\n]*?\[\/nai-json\]$/i.test(line)) excluded.push([offset, next]);
+            offset = next; continue;
         }
         if (source[offset] === '`' && source[offset - 1] !== '\\') {
             const ticks = /^`+/.exec(rest)[0];
