@@ -3,7 +3,7 @@ import { createIdentifier as createVibeCacheKey } from '../../../../shared/commo
 import { assembleCharacterPrompts, joinTags, removeDuplicateTags } from '../../shared/character-prompts.js';
 import { getNovelModelCapability, isNovelV5Model, supportsNovelCharacterReference } from './novel-model-capabilities.js';
 import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-request-config.js';
-import { buildNovelV5RequestBody } from './novel-v5-request.js';
+import { buildNovelV5RequestBody, findNovelTextBlock } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
 import referenceContract from './character-reference-contract.cjs';
 
@@ -227,13 +227,15 @@ function mergeNovelRegistryCharacter(slot, profiles) {
     const fixed = Object.values(profile.core_visual);
     const state = profile.current_state;
     const inherited = [state.current_outfit, state.current_hairstyle, state.injuries, state.age_stage, state.transformation];
-    const archived = joinTags(...fixed, ...inherited);
+    const species = profile.identity?.species?.trim();
+    const visuals = joinTags(...fixed, ...inherited);
+    const archived = joinTags(species?.toLowerCase() === 'unknown' ? '' : removeDuplicateTags(species, visuals), visuals);
     return { ...prompt, prompt: joinTags(archived, removeDuplicateTags(prompt.prompt, archived)) };
 }
 
 export function joinNovelScene(prefix, scene) {
     const source = String(scene ?? '');
-    const textStart = source.search(/\bText\s*:/i);
+    const textStart = findNovelTextBlock(source);
     if (textStart < 0) return joinTags(prefix, source);
     const visual = joinTags(prefix, source.slice(0, textStart));
     return (visual ? visual + '\n' : '') + source.slice(textStart);

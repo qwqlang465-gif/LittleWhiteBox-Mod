@@ -435,14 +435,14 @@ test('native NovelAI body delivery replaces the marker and keeps independent cha
 });
 
 test('outgoing host prompts omit gallery slots without editing the saved message', async t => {
-    const source = 'Before [image:slot-123] after [image: garden]';
+    const source = 'Before [image:slot-123] after [image: garden] [image:garden]';
     const h = await setup(t, [source], { provider: 'novelai' });
     h.start(); await h.pump(5);
     const text = { prompt: source };
     const chat = { chat: [{ role: 'assistant', content: source }, { role: 'user', content: [{ type: 'text', text: source }] }] };
     await h.emit('GENERATE_AFTER_COMBINE_PROMPTS', text);
     await h.emit('CHAT_COMPLETION_PROMPT_READY', chat);
-    assert.equal(text.prompt, 'Before  after [image: garden]');
+    assert.equal(text.prompt, 'Before  after [image: garden] [image:garden]');
     assert.equal(chat.chat[0].content, text.prompt);
     assert.equal(chat.chat[1].content[0].text, text.prompt);
     assert.equal(h.ctx.chat[0].mes, source);

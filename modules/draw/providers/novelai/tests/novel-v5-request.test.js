@@ -201,3 +201,10 @@ test('disables coordinates only when all V5 slots omit explicit centers', () => 
             parameters.v4_prompt.caption.char_captions[0].centers);
     }
 });
+
+test('only a line-leading Text marker separates the V5 dialogue block', () => {
+    const body = buildNovelV5RequestBody({ scene: 'a sign with text: open, garden\nText: 来吧，猫、狗！',
+        params: { model: NOVEL_MODEL_IDS.V5_FULL, v5QualityPresetId: 'light' }, seed: 1 });
+    assert.ok(body.input.startsWith('a sign with text: open, garden, '));
+    assert.ok(body.input.endsWith('\nText: 来吧，猫、狗！'));
+});

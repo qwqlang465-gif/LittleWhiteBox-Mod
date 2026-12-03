@@ -11,5 +11,5 @@ export function stripDrawImageSlots(sourceText) {
 
 export function stripDrawSlotsFromPrompt(text) {
     return text.replace(createDrawImageSlotRegex(), (marker, id) =>
-        /^\[image:[a-z0-9_-]+\]$/i.test(marker) || /^slot-/i.test(id) ? '' : marker);
+        /^slot-[a-z0-9_-]+$/i.test(id) ? '' : marker);
 }

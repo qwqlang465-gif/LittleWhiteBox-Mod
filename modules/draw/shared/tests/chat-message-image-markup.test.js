@@ -226,3 +226,16 @@ test('preserves dialogue punctuation and removes only unweighted copies of profi
     assert.equal(compiled.characterPrompts[0].prompt, 'gray fur, 1.2::gray fur::, running');
 
 });
+
+test('uses a known species as a body slot and keeps inline text: in the visual prompt', async () => {
+    const { compileNovelPromptForTask } = await import('../../providers/novelai/compiler.js');
+    const task = { novelBody: true, scene: 'a sign with text: open, garden',
+        characterPrompts: [{ characterId: 'cat', prompt: 'orange cat' }] };
+    const profile = { identity: { species: 'orange cat' }, core_visual: {}, current_state: {} };
+    const recipe = { positivePrefix: 'watercolor', registryProfiles: new Map([['cat', profile]]) };
+    const compiled = compileNovelPromptForTask(task, recipe);
+    assert.equal(compiled.scene, 'watercolor, a sign with text: open, garden');
+    assert.equal(compiled.characterPrompts[0].prompt, 'orange cat');
+    const speciesOnly = compileNovelPromptForTask({ ...task, scene: '', characterPrompts: [{ characterId: 'cat' }] }, recipe);
+    assert.equal(speciesOnly.characterPrompts[0].prompt, 'orange cat');
+});

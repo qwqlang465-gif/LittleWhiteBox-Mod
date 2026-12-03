@@ -92,9 +92,13 @@ function joinPromptParts(...values) {
     return values.map(cleanPromptPart).filter(Boolean).join(', ');
 }
 
+export function findNovelTextBlock(source) {
+    return source.search(/^[^\S\r\n]*Text[^\S\r\n]*:/im);
+}
+
 export function appendV5AutomaticPrompt(scene, suffixes = []) {
     const source = String(scene || '').trim();
-    const textBlockIndex = source.search(/\bText\s*:/i);
+    const textBlockIndex = findNovelTextBlock(source);
     const promptBody = (textBlockIndex < 0 ? source : source.slice(0, textBlockIndex)).trimEnd();
     const existingParts = new Set(
         promptBody.split(',').map(cleanPromptPart).filter(Boolean).map(part => part.toLowerCase()),

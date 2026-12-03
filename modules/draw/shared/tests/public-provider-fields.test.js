@@ -9,7 +9,7 @@ import { MediaApiError } from '../../../../shared/media-api.js';
 import { buildSdImageRequest } from '../../providers/sd-webui/compiler.js';
 import { buildComfyImageRequest } from '../../providers/comfyui/compiler.js';
 import { joinTags } from '../character-prompts.js';
-import { compileNovelImageRequest } from '../../providers/novelai/compiler.js';
+import { compileNovelImageRequest, joinNovelScene } from '../../providers/novelai/compiler.js';
 import { snapshotNovelRequestConfig, isNovelImageBackendJobEnabled } from '../../providers/novelai/novel-request-config.js';
 import { isNovelV5Model } from '../../providers/novelai/novel-model-capabilities.js';
 import { V5_QUALITY_IDS, V5_UC_IDS } from '../../providers/novelai/novel-v5-request.js';
@@ -42,7 +42,7 @@ test('NovelAI public generation uses existing model compilers, frozen fields and
     let queued; let compiled; let jobs = 0; let direct = 0;
     const api = adapter('../../providers/novelai/novel-draw.js', 'novelPublicGeneration', {
         DEFAULT_PARAMS_PRESET, normalizeParamsPreset, ensurePresetVibeReady, DEFAULT_SETTINGS: { timeout: 120000 }, V5_QUALITY_IDS, V5_UC_IDS,
-        isNovelV5Model, snapshotNovelRequestConfig, isNovelImageBackendJobEnabled, imageBlob,
+        isNovelV5Model, snapshotNovelRequestConfig, isNovelImageBackendJobEnabled, imageBlob, joinNovelScene,
         randomDelay: () => 0, imageBackendJobsClient: {},
         prepareNovelImageRequest(request, config) {
             return compileNovelImageRequest(request, { ...config, defaultParams: DEFAULT_PARAMS_PRESET.params, resolveForBackend: config.sendMode === 'backend' }, request.params.seed);
