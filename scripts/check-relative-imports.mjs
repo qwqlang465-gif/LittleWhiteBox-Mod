@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'acorn';
 import { collectWorkspaceFiles } from './workspace-files.mjs';
+import { installedHostRoot } from './host/official.mjs';
 
 const ROOT_DIR = process.cwd();
+const HOST_ROOT = installedHostRoot();
+const HOST_EXTENSIONS_DIR = 'public/scripts/extensions/third-party';
 const CHECK_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 const RESOLVE_EXTENSIONS = ['.js', '.mjs', '.cjs', '.json', '.html', '.css'];
 const TYPESCRIPT_SOURCE_EXTENSIONS = new Map([
@@ -81,6 +84,21 @@ function resolveExistingImport(fromFile, specifier) {
     }
 
     return candidates.find(isFile) || null;
+}
+
+function isOutside(directory, filename) {
+    const relative = path.relative(directory, filename);
+    return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+}
+
+function importCheckOrigin(fromFile, specifier) {
+    if (!HOST_ROOT) return fromFile;
+    const target = path.resolve(path.dirname(fromFile), stripResourceSuffix(specifier));
+    if (!isOutside(ROOT_DIR, target) || resolveExistingImport(fromFile, specifier)) return fromFile;
+    const hostPublic = path.join(HOST_ROOT, 'public');
+    const installedSource = path.join(HOST_ROOT, HOST_EXTENSIONS_DIR, 'LittleWhiteBox', path.relative(ROOT_DIR, fromFile));
+    const hostTarget = path.resolve(path.dirname(installedSource), stripResourceSuffix(specifier));
+    return isOutside(hostPublic, hostTarget) ? fromFile : installedSource;
 }
 
 function parseJavaScript(source, filePath) {
@@ -168,15 +186,16 @@ function checkFile(filePath) {
         const relativePath = toPosix(path.relative(ROOT_DIR, filePath));
         const line = loc?.start?.line ?? 1;
         const column = (loc?.start?.column ?? 0) + 1;
-        const resolvedImport = resolveExistingImport(filePath, specifier);
+        const origin = importCheckOrigin(filePath, specifier);
+        const resolvedImport = resolveExistingImport(origin, specifier);
 
         if (!resolvedImport) {
             problems.push(`${relativePath}:${line}:${column} missing relative import "${specifier}"`);
             continue;
         }
 
-        const resolvedSpecifier = toPosix(path.relative(path.dirname(filePath), resolvedImport));
-        if (!hasExactSpecifierPathCase(filePath, resolvedSpecifier)) {
+        const resolvedSpecifier = toPosix(path.relative(path.dirname(origin), resolvedImport));
+        if (!hasExactSpecifierPathCase(origin, resolvedSpecifier)) {
             problems.push(`${relativePath}:${line}:${column} import path case mismatch "${specifier}"`);
         }
     }

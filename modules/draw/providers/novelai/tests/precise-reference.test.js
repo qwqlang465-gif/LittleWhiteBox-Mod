@@ -53,3 +53,10 @@ test('withCharacterReference remains backward compatible and rejects Vibe confli
         /mutually exclusive/,
     );
 });
+
+test('an omitted model is compatible with a legacy character reference but cannot authorize Outfit', () => {
+    const payload = { parameters: {} };
+    const result = withCharacterReference(payload, 'AAA=', 'k1');
+    assert.equal(result.parameters.director_reference_descriptions[0].caption.base_caption, 'character');
+    assert.throws(() => withPreciseReferences(payload, [{ data: 'AAA=', type: 'outfit' }]), /Outfit.*V5/);
+});

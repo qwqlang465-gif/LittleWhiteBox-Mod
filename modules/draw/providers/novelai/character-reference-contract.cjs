@@ -29,8 +29,8 @@ function assertPreciseReferenceModelSupport(model, references) {
     const id = String(model || '').trim();
     const isV5 = id.startsWith('nai-diffusion-5');
     const isV45 = id.startsWith('nai-diffusion-4-5');
-    if (!isV5 && !isV45) {
-        throw new Error(`模型 ${id || '(未知)'} 不支持 Precise Reference（仅 V4.5 与 V5 支持）`);
+    if (id && !isV5 && !isV45) {
+        throw new Error(`模型 ${id} 不支持 Precise Reference（仅 V4.5 与 V5 支持）`);
     }
     if (!isV5 && references.some((ref) => ref.type === 'outfit')) {
         throw new Error('Outfit 参考类型仅支持 NovelAI V5 系列模型');
