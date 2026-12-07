@@ -74,12 +74,25 @@ export async function persistCardTagEdits(container, compile) {
     // 追加位（post_prompt）编辑框可选：面板里有就一起保存并交给 compile，没有就不动记录
     const postPromptField = panel.querySelector('textarea[data-type="post_prompt"]');
     const postPrompt = postPromptField ? postPromptField.value.trim() : undefined;
+    const novelBody = record?.providerMetadata?.novelBody ?? record?.placement?.task?.novelAI;
     const changes = {
         tags,
         characterPrompts,
         ...(postPromptField ? { postPrompt } : {}),
         ...compile(tags, characterPrompts, record, postPrompt),
         continuityChars: continuityAfterTagEdit(record, characterPrompts),
+        ...(novelBody && { providerMetadata: {
+            ...record?.providerMetadata,
+            novelBody: {
+                ...novelBody,
+                scene: tags,
+                ...(Array.isArray(novelBody.characterPrompts) && { characterPrompts: novelBody.characterPrompts.map((slot, index) => ({
+                    ...slot,
+                    ...(characterPrompts[index]?.prompt !== record?.characterPrompts?.[index]?.prompt && { prompt: characterPrompts[index]?.prompt }),
+                    ...(characterPrompts[index]?.uc !== record?.characterPrompts?.[index]?.uc && { uc: characterPrompts[index]?.uc }),
+                })) }),
+            },
+        } }),
     };
     let createdImgId;
     if (!record) {
