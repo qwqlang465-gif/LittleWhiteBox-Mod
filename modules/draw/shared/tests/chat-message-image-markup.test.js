@@ -256,3 +256,27 @@ test('do not consume a later image or activate fenced NAI examples', () => {
     assert.equal(parseChatImageTags('[nai-json]oops\n[img: sky]\n[/nai-json]')[0].tags, 'sky');
     assert.deepEqual(parseChatImageTags('~~~json\n[nai-json]\n{"positive":"sky"}\n[/nai-json]\n~~~'), []);
 });
+
+test('recognize drawing aliases without reinterpreting saved image slots', () => {
+    for (const name of ['img', '图片', '插图', '绘图', '生图', '图像', 'draw', 'illustration', 'nai', 'novelai']) {
+        for (const marker of ['[' + name + ':sky]', '【' + name + '：sky】', '[' + name + ']sky[/' + name + ']']) {
+            const [item] = parseChatImageTags('前' + marker + '后');
+            assert.equal(item?.tags, 'sky', marker);
+            assert.equal(item.marker, marker);
+        }
+    }
+    assert.deepEqual(parseChatImageTags('[image:slot-123][image:garden][img]a[/draw]'), []);
+    assert.deepEqual(parseChatImageTags('[image:blue sky][image：花园]【image:sky】').map(t => t.tags), ['blue sky', '花园', 'sky']);
+    assert.equal(parseChatImageTags('[绘图:坏掉 [img:sky]')[0].tags, 'sky');
+});
+
+test('NAI JSON spelling variants retain validation and DOM matching', () => {
+    for (const name of ['nai_json', 'NAIJSON', 'novelai-json', 'nai-json']) {
+        const marker = '[' + name + ']\n{"positive":"sky"}\n[/' + name + ']';
+        const tags = parseChatImageTags(marker);
+        assert.equal(tags[0]?.novelAI?.scene, 'sky', name);
+        const { document } = parseHTML('<p>' + marker.replaceAll('\n', '<br>') + '</p>');
+        assert.equal(findRenderedChatImageTags(document.querySelector('p'), tags).matched.length, 1);
+        assert.match(parseChatImageTags(marker.replace('positive', 'apiKey'))[0].error, /apiKey/);
+    }
+});

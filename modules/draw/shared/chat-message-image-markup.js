@@ -6,7 +6,17 @@ export function normalizeChatMessageImageTags(value) {
         .split(',').map(item => item.trim()).filter(Boolean).join(', ');
 }
 
-const TAG_PATTERN = /\[(?:(?:img|图片)\s*[:：]\s*|image\s*[:：]\s+)([^\]]+)\]|\[nai-json\]((?:(?!\[nai-json\])[^\r\n])*?|\s*\{(?:(?!\[nai-json\])[\s\S])*?)\[\/nai-json\]/gi;
+const DRAW_NAMES = 'img|图片|插图|绘图|生图|图像|draw|illustration|nai|novelai';
+const JSON_NAME = '(?:nai|novelai)[-_]?json';
+const raw = String.raw;
+// Compact ASCII [image:id] is reserved for saved image slots.
+const TAG_PATTERN = new RegExp([
+    raw`\[\s*(?:(?:${DRAW_NAMES})\s*[:：]\s*|image\s*(?:：\s*|:(?![a-z0-9_-]+\])\s*))(?<plain>[^\[\]【】]+)\]`,
+    raw`【\s*(?:${DRAW_NAMES}|image)\s*[:：]\s*(?<wide>[^\[\]【】]+)】`,
+    raw`\[(?<paired>${DRAW_NAMES})\](?<inner>[^\[\]【】]+)\[\/\k<paired>\]`,
+    raw`\[(?<protocol>${JSON_NAME})\](?<body>(?:(?!\[${JSON_NAME}\])[^\r\n])*?|\s*\{(?:(?!\[${JSON_NAME}\])[\s\S])*?)\[\/\k<protocol>\]`,
+].join('|'), 'gi');
+const JSON_MARKER = new RegExp(raw`^\[(${JSON_NAME})\]([\s\S]*?)\[\/\1\]$`, 'i');
 const OPAQUE_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea']);
 
 const BODY_IMAGE_ACTIONS = ['generate', 'img2img', 'infill', 'enhance', 'upscale', 'augment-image'];
@@ -172,7 +182,7 @@ export function parseChatImageTags(value, filterRules = []) {
             const end = source.indexOf('\n', offset);
             const next = end < 0 ? source.length : end + 1;
             const line = source.slice(offset, next).trim();
-            if (!/^\[nai-json\][^\r\n]*?\[\/nai-json\]$/i.test(line)) excluded.push([offset, next]);
+            if (!JSON_MARKER.test(line)) excluded.push([offset, next]);
             offset = next; continue;
         }
         if (source[offset] === '`' && source[offset - 1] !== '\\') {
@@ -202,9 +212,9 @@ export function parseChatImageTags(value, filterRules = []) {
         return escapes % 2 === 0 && !excluded.some(([start, end]) => match.index >= start && match.index < end);
     }).map(match => {
         const location = { marker: match[0], start: match.index, end: match.index + match[0].length };
-        if (match[2] === undefined) return { ...location, tags: normalizeChatMessageImageTags(match[1]) };
+        if (match.groups.body === undefined) return { ...location, tags: normalizeChatMessageImageTags(match.groups.plain ?? match.groups.wide ?? match.groups.inner) };
         try {
-            const novelAI = parseNovelBody(match[2]);
+            const novelAI = parseNovelBody(match.groups.body);
             return { ...location, tags: novelAI.scene, novelAI };
         } catch (error) {
             return { ...location, tags: '', error: error.message };
@@ -225,7 +235,7 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
             const start = parts.findLast(part => part.offset <= match.index);
             const end = match.index + match[0].length;
             const last = parts.findLast(part => part.offset < end);
-            if (start !== last && match[2] === undefined) continue;
+            if (start !== last && match.groups.body === undefined) continue;
             visible.push({ node: start.node, offset: match.index - start.offset, marker: match[0],
                 ...(start !== last && { endNode: last.node, endOffset: end - last.offset }) });
         }
@@ -276,9 +286,10 @@ function group(items) {
     for (const item of items) {
         // Ignore formatting differences without changing DOM replacement offsets.
         let key = item.marker;
-        if (/^\[nai-json\]/i.test(key)) {
+        const json = JSON_MARKER.exec(key);
+        if (json) {
             try {
-                key = '[nai-json]' + JSON.stringify(JSON.parse(key.slice(10, -11)));
+                key = json[1].toLowerCase() + ':' + JSON.stringify(JSON.parse(json[2]));
             } catch {
                 // Invalid JSON still requires a literal match.
             }
