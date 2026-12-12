@@ -306,7 +306,7 @@
         "shared/scene-placement-jho1tyYA.js",
         "shared/panel-escape-Cs2M9fDW.js",
         "shared/gallery-cache-PufVmk1N.js",
-        "shared/chat-message-image-markup-le3WUjNs.js",
+        "shared/chat-message-image-markup-e0aeaa92.js",
         "shared/card-tag-editor-p6CSO2mG.js",
         "shared/gallery-image-codec-DyNlTokH.js",
         "shared/settings-model-DcFbocPH.js",
@@ -908,7 +908,7 @@
         "shared/scene-placement-jho1tyYA.js",
         "shared/panel-escape-Cs2M9fDW.js",
         "shared/gallery-cache-PufVmk1N.js",
-        "shared/chat-message-image-markup-le3WUjNs.js",
+        "shared/chat-message-image-markup-e0aeaa92.js",
         "shared/html-escape-ll6XgxGV.js",
         "shared/gallery-image-codec-DyNlTokH.js",
         "shared/settings-model-DcFbocPH.js",
@@ -969,7 +969,7 @@
       "dynamicImports": [],
       "css": []
     },
-    "shared/chat-message-image-markup-le3WUjNs.js": {
+    "shared/chat-message-image-markup-e0aeaa92.js": {
       "imports": [
         "shared/scene-placement-jho1tyYA.js"
       ],
@@ -1586,7 +1586,7 @@
         "shared/scene-placement-jho1tyYA.js",
         "shared/panel-escape-Cs2M9fDW.js",
         "shared/gallery-cache-PufVmk1N.js",
-        "shared/chat-message-image-markup-le3WUjNs.js",
+        "shared/chat-message-image-markup-e0aeaa92.js",
         "shared/card-tag-editor-p6CSO2mG.js",
         "shared/html-escape-ll6XgxGV.js",
         "shared/character-library-B-NV-_Y_.js",

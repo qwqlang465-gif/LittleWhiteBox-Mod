@@ -447,3 +447,19 @@ test('outgoing host prompts omit gallery slots without editing the saved message
     assert.equal(chat.chat[1].content[0].text, text.prompt);
     assert.equal(h.ctx.chat[0].mes, source);
 });
+
+test('mobile formatted JSON reaches the mock provider once and preserves both slots', async t => {
+    const h = await setup(t, ['start'], { provider: 'novelai' });
+    h.start(); await h.pump(5);
+    await h.emit('GENERATION_AFTER_COMMANDS', 'continue'); await h.emit('GENERATE_AFTER_DATA', {}, false);
+    const marker = '【 nai-json 】\n{"positive"："garden", "characters":[{"positive":"cat"},{"positive":"dog\nText: hello"}],}\n【 /nai-json 】';
+    h.ctx.chat[0].mes += '\n' + marker;
+    h.body(0).textContent = h.ctx.chat[0].mes;
+    for (let i = 0; i < 2; i++) {
+        await h.emit('MESSAGE_RECEIVED', 0, 'continue'); await h.pump(12);
+    }
+    assert.deepEqual(h.counters.requests, [{ messageId: 0, tags: 'garden' }]);
+    const [result] = await h.api.getPreviewsForMessage(h.ctx.chatId, 0);
+    assert.equal(result.status, 'success');
+    assert.deepEqual(result.characterPrompts.map(slot => slot.prompt), ['cat', 'dog\nText: hello']);
+});

@@ -9,14 +9,18 @@ export function normalizeChatMessageImageTags(value) {
 const DRAW_NAMES = 'img|图片|插图|绘图|生图|图像|draw|illustration|nai|novelai';
 const JSON_NAME = '(?:nai|novelai)[-_]?json';
 const raw = String.raw;
+const PAD = raw`[\s\u200B]*`;
+const JSON_START = raw`[\[【［]${PAD}(?<protocol>${JSON_NAME})${PAD}[\]】］]`;
+const JSON_END = raw`[\[【［]${PAD}[/／]${PAD}\k<protocol>${PAD}[\]】］]`;
+const NOT_NEXT = raw`(?![\[【［]${PAD}${JSON_NAME}${PAD}[\]】］])`;
 // Compact ASCII [image:id] is reserved for saved image slots.
 const TAG_PATTERN = new RegExp([
     raw`\[\s*(?:(?:${DRAW_NAMES})\s*[:：]\s*|image\s*(?:：\s*|:(?![a-z0-9_-]+\])\s*))(?<plain>[^\[\]【】]+)\]`,
     raw`【\s*(?:${DRAW_NAMES}|image)\s*[:：]\s*(?<wide>[^\[\]【】]+)】`,
     raw`\[(?<paired>${DRAW_NAMES})\](?<inner>[^\[\]【】]+)\[\/\k<paired>\]`,
-    raw`\[(?<protocol>${JSON_NAME})\](?<body>(?:(?!\[${JSON_NAME}\])[^\r\n])*?|\s*\{(?:(?!\[${JSON_NAME}\])[\s\S])*?)\[\/\k<protocol>\]`,
+    raw`${JSON_START}(?<body>(?:${NOT_NEXT}[^\r\n])*?|${PAD}\{(?:${NOT_NEXT}[\s\S])*?)${JSON_END}`,
 ].join('|'), 'gi');
-const JSON_MARKER = new RegExp(raw`^\[(${JSON_NAME})\]([\s\S]*?)\[\/\1\]$`, 'i');
+const JSON_MARKER = new RegExp(raw`^${JSON_START}(?<body>[\s\S]*?)${JSON_END}$`, 'i');
 const OPAQUE_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea']);
 
 const BODY_IMAGE_ACTIONS = ['generate', 'img2img', 'infill', 'enhance', 'upscale', 'augment-image'];
@@ -100,9 +104,35 @@ function parseBodyProfile(profile, allowFields, prompt) {
     };
 }
 
+// Strict JSON first. Recover typography and literal controls only when needed.
+// Never interpret code, infer missing fields or change punctuation inside quotes.
+function readBodyJson(input) {
+    if (input.length > 24000) throw new RangeError('正文绘图指令过长');
+    try {
+        return JSON.parse(input);
+    } catch {
+        let clean = '', quoted = false;
+        for (let i = 0; i < input.length; i++) {
+            const ch = input[i];
+            if (quoted && ch === '\\' && i + 1 < input.length) {
+                clean += ch + input[++i];
+                continue;
+            }
+            if (ch === '"') quoted = !quoted;
+            if (quoted) {
+                clean += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : ch;
+                continue;
+            }
+            if (/[\uFEFF\u200B\u00A0\u3000]/.test(ch)) { clean += ' '; continue; }
+            if (ch === '}' || ch === ']') clean = clean.replace(/([^\s,[{])\s*,\s*$/, '$1');
+            clean += ch === '：' ? ':' : ch === '，' ? ',' : ch;
+        }
+        return JSON.parse(clean);
+    }
+}
+
 function parseNovelBody(raw) {
-    if (raw.length > 24000) throw new RangeError('正文绘图指令过长');
-    const value = JSON.parse(raw);
+    const value = readBodyJson(raw);
     function allowFields(object, keys) {
         if (!object || typeof object !== 'object' || Array.isArray(object)) throw new TypeError('正文绘图字段必须为对象');
         for (const key of Object.keys(object)) {
@@ -235,7 +265,8 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
             const start = parts.findLast(part => part.offset <= match.index);
             const end = match.index + match[0].length;
             const last = parts.findLast(part => part.offset < end);
-            if (start !== last && match.groups.body === undefined) continue;
+            // Only multiline plain tags may span nodes; keep inline formatting boundaries intact.
+            if (start !== last && match.groups.body === undefined && !/[\r\n]/.test(match[0])) continue;
             visible.push({ node: start.node, offset: match.index - start.offset, marker: match[0],
                 ...(start !== last && { endNode: last.node, endOffset: end - last.offset }) });
         }
@@ -248,7 +279,15 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
         if (node.nodeType === 1) {
             const rendered = renderedTags.get(node);
             if (!rendered && node.localName === 'br' && parent === node.parentElement) {
-                text += '\n';
+                if (!node.nextSibling?.nodeValue?.startsWith('\n')) text += '\n';
+                continue;
+            }
+            // Showdown turns a blank line into sibling paragraphs. Only join direct
+            // neighbors within this message, never across cards or other blocks.
+            if (!rendered && node.localName === 'p' && node.parentElement === root
+                && parent?.localName === 'p' && node.previousElementSibling === parent) {
+                text += '\n\n';
+                parent = node;
                 continue;
             }
             if (rendered || node.localName !== 'q') flush();
@@ -257,6 +296,8 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
         }
         if (node.parentElement?.closest('code, pre, script, style, textarea, .xb-nd-img')) { flush(); continue; }
         const container = node.parentElement?.localName === 'q' ? node.parentElement.parentElement : node.parentElement;
+        if (container === root && parent?.localName === 'p' && parent.parentElement === root
+            && !node.nodeValue.trim()) continue;
         if (parent !== container) flush();
         parent = container;
         const value = node.nodeValue || '';
@@ -271,7 +312,9 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
         const raw = rawGroups.get(marker) || [];
         // A display regex can hide/duplicate occurrences: do not guess which raw
         // occurrence belongs to the remaining visible tag.
-        if (raw.length !== shown.length) { unmatched.push(...shown); continue; }
+        const ambiguous = raw.length > 1 && raw.some(item => item.marker !== raw[0].marker)
+            && shown.some((item, i) => item.marker !== raw[i]?.marker);
+        if (raw.length !== shown.length || ambiguous) { unmatched.push(...shown); continue; }
         shown.forEach((item, index) => matched.push({ ...item, candidate: raw[index] }));
     }
     // Entries above contain the candidate as well; retain text traversal order.
@@ -289,10 +332,19 @@ function group(items) {
         const json = JSON_MARKER.exec(key);
         if (json) {
             try {
-                key = json[1].toLowerCase() + ':' + JSON.stringify(JSON.parse(json[2]));
+                // Showdown unescapes doubled backslashes in quoted text. Fold only
+                // newline spellings in the comparison key, never in the payload.
+                const body = JSON.stringify(readBodyJson(json.groups.body))
+                    .replaceAll('\\\\r\\\\n', '\\r\\n').replaceAll('\\\\n', '\\n');
+                key = json.groups.protocol.toLowerCase() + ':' + body;
             } catch {
                 // Invalid JSON still requires a literal match.
+                key = item.marker;
             }
+        } else {
+            // <br> can be followed by a literal newline. Never change the source
+            // or replacement offsets, only the lookup key used for comparison.
+            key = key.replace(/[\r\n][ \t\r\n]*/g, '\n');
         }
         const values = groups.get(key) || [];
         values.push(item); groups.set(key, values);
