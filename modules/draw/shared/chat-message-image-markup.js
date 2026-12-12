@@ -6,7 +6,7 @@ export function normalizeChatMessageImageTags(value) {
         .split(',').map(item => item.trim()).filter(Boolean).join(', ');
 }
 
-const TAG_PATTERN = /\[(?:(?:img|图片)\s*:\s*|image\s*:\s+)([^\]]+)\]|\[nai-json\]([^\r\n]*?)\[\/nai-json\]/gi;
+const TAG_PATTERN = /\[(?:(?:img|图片)\s*[:：]\s*|image\s*[:：]\s+)([^\]]+)\]|\[nai-json\]((?:(?!\[nai-json\])[^\r\n])*?|\s*\{(?:(?!\[nai-json\])[\s\S])*?)\[\/nai-json\]/gi;
 const OPAQUE_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea']);
 
 const BODY_IMAGE_ACTIONS = ['generate', 'img2img', 'infill', 'enhance', 'upscale', 'augment-image'];
@@ -237,6 +237,10 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
         const node = walker.currentNode;
         if (node.nodeType === 1) {
             const rendered = renderedTags.get(node);
+            if (!rendered && node.localName === 'br' && parent === node.parentElement) {
+                text += '\n';
+                continue;
+            }
             if (rendered || node.localName !== 'q') flush();
             if (rendered) visible.push({ node, offset: 0, marker: rendered.candidate.marker });
             continue;
@@ -270,8 +274,17 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
 function group(items) {
     const groups = new Map();
     for (const item of items) {
-        const values = groups.get(item.marker) || [];
-        values.push(item); groups.set(item.marker, values);
+        // Ignore formatting differences without changing DOM replacement offsets.
+        let key = item.marker;
+        if (/^\[nai-json\]/i.test(key)) {
+            try {
+                key = '[nai-json]' + JSON.stringify(JSON.parse(key.slice(10, -11)));
+            } catch {
+                // Invalid JSON still requires a literal match.
+            }
+        }
+        const values = groups.get(key) || [];
+        values.push(item); groups.set(key, values);
     }
     return groups;
 }

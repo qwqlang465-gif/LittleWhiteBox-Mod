@@ -239,3 +239,20 @@ test('uses a known species as a body slot and keeps inline text: in the visual p
     const speciesOnly = compileNovelPromptForTask({ ...task, scene: '', characterPrompts: [{ characterId: 'cat' }] }, recipe);
     assert.equal(speciesOnly.characterPrompts[0].prompt, 'orange cat');
 });
+
+test('multiline NAI survives CRLF, br, quotes and a preceding unfinished marker', () => {
+    const marker = '[nai-json]\r\n{\r\n    "positive": "garden"\r\n}\r\n[/nai-json]';
+    const source = '[nai-json]broken\n' + marker + '[图片：花园][img：sky]';
+    const tags = parseChatImageTags(source);
+    assert.deepEqual(tags.map(t => t.tags), ['garden', '花园', 'sky']);
+    assert.equal(source.slice(tags[0].start, tags[0].end), marker);
+    const { document } = parseHTML('<p>前[nai-json]<br>{<br><q>"positive"</q>:"garden"<br>}<br>[/nai-json]后</p>');
+    const { matched } = findRenderedChatImageTags(document.querySelector('p'), tags);
+    assert.equal(matched[0].candidate, tags[0]);
+    assert.equal(matched[0].endNode.nodeValue.slice(matched[0].endOffset), '后');
+});
+
+test('do not consume a later image or activate fenced NAI examples', () => {
+    assert.equal(parseChatImageTags('[nai-json]oops\n[img: sky]\n[/nai-json]')[0].tags, 'sky');
+    assert.deepEqual(parseChatImageTags('~~~json\n[nai-json]\n{"positive":"sky"}\n[/nai-json]\n~~~'), []);
+});
