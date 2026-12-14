@@ -1,4 +1,5 @@
 import { collectFilterRuleRanges } from './scene-source.js';
+import { findNovelTextBlock } from '../providers/novelai/novel-v5-request.js';
 export { collectFilterRuleRanges };
 
 export function normalizeChatMessageImageTags(value) {
@@ -8,17 +9,22 @@ export function normalizeChatMessageImageTags(value) {
 
 const DRAW_NAMES = 'img|图片|插图|绘图|生图|图像|draw|illustration|nai|novelai';
 const JSON_NAME = '(?:nai|novelai)[-_]?json';
+const COMIC_NAME = '(?:nai|novelai)[-_]?comic';
 const raw = String.raw;
 const PAD = raw`[\s\u200B]*`;
 const JSON_START = raw`[\[【［]${PAD}(?<protocol>${JSON_NAME})${PAD}[\]】］]`;
 const JSON_END = raw`[\[【［]${PAD}[/／]${PAD}\k<protocol>${PAD}[\]】］]`;
+const COMIC_START = raw`[\[【［]${PAD}(?<comicProtocol>${COMIC_NAME})${PAD}[\]】］]`;
+const COMIC_END = raw`[\[【［]${PAD}[/／]${PAD}\k<comicProtocol>${PAD}[\]】］]`;
 const NOT_NEXT = raw`(?![\[【［]${PAD}${JSON_NAME}${PAD}[\]】］])`;
+const NOT_DRAW = raw`(?![\[【［]${PAD}(?:${COMIC_NAME}${PAD}[\]】］]|(?:${DRAW_NAMES}|image)\s*[:：\]】]))`;
 // Compact ASCII [image:id] is reserved for saved image slots.
 const TAG_PATTERN = new RegExp([
     raw`\[\s*(?:(?:${DRAW_NAMES})\s*[:：]\s*|image\s*(?:：\s*|:(?![a-z0-9_-]+\])\s*))(?<plain>[^\[\]【】]+)\]`,
     raw`【\s*(?:${DRAW_NAMES}|image)\s*[:：]\s*(?<wide>[^\[\]【】]+)】`,
     raw`\[(?<paired>${DRAW_NAMES})\](?<inner>[^\[\]【】]+)\[\/\k<paired>\]`,
     raw`${JSON_START}(?<body>(?:${NOT_NEXT}[^\r\n])*?|${PAD}\{(?:${NOT_NEXT}[\s\S])*?)${JSON_END}`,
+    raw`${COMIC_START}(?<comic>(?:${NOT_NEXT}${NOT_DRAW}[\s\S])*?)${COMIC_END}`,
 ].join('|'), 'gi');
 const JSON_MARKER = new RegExp(raw`^${JSON_START}(?<body>[\s\S]*?)${JSON_END}$`, 'i');
 const OPAQUE_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea']);
@@ -131,8 +137,92 @@ function readBodyJson(input) {
     }
 }
 
-function parseNovelBody(raw) {
-    const value = readBodyJson(raw);
+function parseComicBody(raw) {
+    if (raw.length > 24000) throw new RangeError('漫画绘图指令过长，最多 24000 字符');
+    const characters = [], visuals = [], texts = [], negatives = [];
+    let position, section, slot, buffer = '';
+    let hasPage = false;
+
+    function finish() {
+        const value = buffer.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '');
+        buffer = '';
+        if (!value.trim()) return;
+        if (!section) throw new TypeError('漫画正文必须从 @page 开始');
+        if (value.length > 8000) throw new RangeError('漫画单段提示词不能超过 8000 字符');
+        if (section === 'character') {
+            slot.positive = value;
+        } else if (section === 'negative') {
+            const negative = value.trim().replace(/[,，\s]+$/, '');
+            if (slot) slot.negative = [slot.negative, negative].filter(Boolean).join(', ');
+            else if (negative) negatives.push(negative);
+        } else {
+            const index = findNovelTextBlock(value);
+            const visual = (index < 0 ? value : value.slice(0, index)).trim().replace(/[,，\s]+$/, '');
+            if (visual) visuals.push(visual);
+            if (index >= 0) {
+                const text = value.slice(index).replace(/^\s*Text\s*:/i, '').trim();
+                if (text) texts.push(text);
+            }
+        }
+    }
+
+    for (const line of raw.split(/(?<=\n)|(?<=\r)(?!\n)/)) {
+        const marker = line.trim().match(/^@(\S*)(?:\s+(.*))?$/);
+        if (!marker) { buffer += line; continue; }
+        const name = marker[1].toLowerCase();
+        const arg = (marker[2] || '').replace(/(?:^|\s+)#.*$/, '').trim();
+        if (name === 'position') {
+            if (hasPage || position || !/^(auto|manual)$/i.test(arg)) {
+                throw new TypeError('@position 只能在 @page 前声明一次 auto 或 manual');
+            }
+            position = arg.toLowerCase();
+            continue;
+        }
+        if (name !== 'page' && !hasPage) throw new TypeError('漫画指令缺少 @page，不能先写 @' + name);
+        if (name === 'center' || name === 'id') {
+            if (!slot) throw new TypeError('@' + name + ' 必须属于 @character');
+            if (name === 'center') {
+                const coords = arg.split(/[,，]/);
+                if (slot.center || coords.length !== 2 || coords.some(v => !v.trim())) {
+                    throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
+                }
+                slot.center = { x: coords[0].trim(), y: coords[1].trim() };
+            } else {
+                if (slot.characterId !== undefined) throw new TypeError('同一角色不能重复声明 @id');
+                slot.characterId = arg;
+            }
+            continue;
+        }
+        finish();
+        if (name === 'page') {
+            if (hasPage) throw new TypeError('漫画指令只能包含一个 @page');
+            hasPage = true;
+        } else if (name === 'character') {
+            slot = { positive: '' };
+            characters.push(slot);
+        } else if (name === 'panel' || name === 'non_character') {
+            slot = undefined;
+        } else if (name !== 'negative') {
+            throw new TypeError('未知漫画标记：@' + marker[1]);
+        }
+        if (arg && name !== 'panel' && name !== 'character') throw new TypeError('@' + name + ' 的正文请另起一行');
+        section = name;
+    }
+    finish();
+    if (!hasPage) throw new TypeError('漫画指令缺少 @page');
+    if (position === 'manual' && characters.some(c => !c.center)) {
+        throw new TypeError('@position manual 下每个角色都必须指定 @center');
+    }
+    if (!visuals.length && !characters.some(({ positive }) => {
+        const index = findNovelTextBlock(positive);
+        return (index < 0 ? positive : positive.slice(0, index)).replace(/[,，\s]/g, '');
+    })) throw new TypeError('漫画指令缺少正面视觉词');
+    const visual = visuals.reduce((all, part) => all ? all + (all.endsWith('.') ? ' ' : ', ') + part : part, '');
+    return { positive: visual + (texts.length ? '\nText: ' + texts.join('\n\n') : ''),
+        negative: negatives.join(', '), characters };
+}
+
+function normalizeNovelBodyObject(value) {
     function allowFields(object, keys) {
         if (!object || typeof object !== 'object' || Array.isArray(object)) throw new TypeError('正文绘图字段必须为对象');
         for (const key of Object.keys(object)) {
@@ -242,9 +332,12 @@ export function parseChatImageTags(value, filterRules = []) {
         return escapes % 2 === 0 && !excluded.some(([start, end]) => match.index >= start && match.index < end);
     }).map(match => {
         const location = { marker: match[0], start: match.index, end: match.index + match[0].length };
-        if (match.groups.body === undefined) return { ...location, tags: normalizeChatMessageImageTags(match.groups.plain ?? match.groups.wide ?? match.groups.inner) };
+        if (match.groups.body === undefined && match.groups.comic === undefined) {
+            return { ...location, tags: normalizeChatMessageImageTags(match.groups.plain ?? match.groups.wide ?? match.groups.inner) };
+        }
         try {
-            const novelAI = parseNovelBody(match.groups.body);
+            const { body, comic } = match.groups;
+            const novelAI = normalizeNovelBodyObject(comic === undefined ? readBodyJson(body) : parseComicBody(comic));
             return { ...location, tags: novelAI.scene, novelAI };
         } catch (error) {
             return { ...location, tags: '', error: error.message };
@@ -266,7 +359,7 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
             const end = match.index + match[0].length;
             const last = parts.findLast(part => part.offset < end);
             // Only multiline plain tags may span nodes; keep inline formatting boundaries intact.
-            if (start !== last && match.groups.body === undefined && !/[\r\n]/.test(match[0])) continue;
+            if (start !== last && match.groups.body === undefined && match.groups.comic === undefined && !/[\r\n]/.test(match[0])) continue;
             visible.push({ node: start.node, offset: match.index - start.offset, marker: match[0],
                 ...(start !== last && { endNode: last.node, endOffset: end - last.offset }) });
         }

@@ -1,5 +1,46 @@
 # NovelAI 正文绘图协议
 
+## 分段漫画：`[nai-comic]`
+
+每页一个块，指令单独占行，换行、引号和对白不用 JSON 转义。多格合成同一张图。
+
+```text
+[nai-comic]
+@position manual
+@page
+manga, 見開きページ
+Text: 雨停了。
+@negative
+blur
+@panel P1
+street, close-up
+@non_character
+bell
+Text: 叮！
+@character C1
+red scarf
+Text: “等等，别走！”
+
+回来、回来！
+@negative
+hat
+@center 0.25, 0.5
+@panel P2
+window
+@character C2
+blue coat
+Text: 我在这里。
+@center 0.75，0.5
+[/nai-comic]
+```
+
+- `@page` 必填。`@panel` 和 `@non_character` 的视觉词按顺序合并，行首 `Text:` 后的文字按空行合到全局末尾。跨页关键词写在视觉词中才生效。
+- `@character` 可省略，V5 最多 22 槽。编号只作分镜提示，不改变顺序。角色对白留在本槽；`@negative` 跟随当前角色，页面负面词写在第一位角色之前。用 `@id cat_01` 引用已有档案。
+- 默认自动定位。可对单槽写 `@center x,y`（0～1）；如在页前声明 `@position manual`，每个角色都必须有坐标。
+- 正文最多 24000 字符，各段及合并后的每个提示词字段最多 8000 字符。复杂参数、参考图和图片操作继续使用 `[nai-json]`，两种块可混排。
+
+## JSON 模式
+
 结构化文生图使用单行 JSON，前后放置 `[nai-json]` 和 `[/nai-json]`。原有 `[img: tags]`、`[image: tags]` 和 `[图片: tags]` 走普通提示词入口。
 
 ```text
