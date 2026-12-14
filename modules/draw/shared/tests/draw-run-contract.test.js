@@ -121,6 +121,23 @@ test('background NovelAI accepts Vibe selections and retains them through valida
     assert.throws(() => validate(envelope));
 });
 
+test('signed V5 runtime accepts the fixed suffix and keeps manga dialogue out of visual tags', async () => {
+    const envelope = envelopeFor(await preparedFor('openai-compatible'));
+    Object.assign(envelope.generationRecipe, {
+        params: { model: 'nai-diffusion-5-full', sampler: 'ddim_v3', v5QualityPresetId: 'none' },
+        positivePrefix: 'brush', positiveSuffix: 'ink',
+    });
+    const recipe = validate(envelope).envelope.generationRecipe;
+    const task = { scene: '見開き\nText: narration', characterPrompts: [{ prompt: 'cat\nText: meow\n\nmeow' }] };
+    const { items } = runtime.compileDrawRunImages('novelai', [task], recipe);
+    const p = items[0].request.payload.parameters;
+    assert.deepEqual([p.width, p.height, p.sampler], [1216, 832, 'k_euler']);
+    assert.equal(p.v4_prompt.caption.base_caption, 'brush, 見開き, ink\nText: narration');
+    assert.equal(p.v4_prompt.caption.char_captions[0].char_caption, task.characterPrompts[0].prompt);
+    envelope.generationRecipe.positiveSuffix = 42;
+    assert.throws(() => validate(envelope), /positiveSuffix/);
+});
+
 // Exercise real config resolution and planner preparation against the unchanged server validator.
 // Hand-written provider configs previously missed new settings leaking into the Draw Run protocol.
 for (const imageProvider of ['novelai', 'sd-webui', 'comfyui']) {

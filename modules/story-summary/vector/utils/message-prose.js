@@ -8,6 +8,7 @@ import { createTtsDirectiveRegex, replaceMessageVoiceMarkers } from '../../../tt
 export function projectMessageProse(value) {
     let text = String(value ?? '');
     for (const tag of parseChatImageTags(text).reverse()) {
+        if (/^\[image:\S/i.test(tag.marker)) continue;
         text = text.slice(0, tag.start) + text.slice(tag.end);
     }
     text = stripDrawImageSlots(text).replace(new RegExp(CHECK_MARKER_PATTERN, 'g'), '')

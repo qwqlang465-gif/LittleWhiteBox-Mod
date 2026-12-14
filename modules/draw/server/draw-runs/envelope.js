@@ -305,7 +305,7 @@ function validateGenerationRecipe(provider, value, imageCount) {
     if (provider === 'novelai') {
         recipe = assertExactKeys(value, [
             'apiBaseUrl', 'apiKey', 'insecureTLS', 'timeout', 'requestDelay', 'overrideSize',
-            'baseHref', 'resolveForBackend', 'params', 'positivePrefix', 'negativePrefix',
+            'baseHref', 'resolveForBackend', 'params', 'positivePrefix', 'positiveSuffix', 'negativePrefix',
             'knownCharacters', 'autoLearnEnabled', 'autoLearnMode', 'seeds', 'vibeReferences', 'presetId', 'preferCharacterReference',
         ], path, [
             'apiBaseUrl', 'apiKey', 'insecureTLS', 'timeout', 'requestDelay', 'overrideSize',
@@ -313,6 +313,7 @@ function validateGenerationRecipe(provider, value, imageCount) {
             'autoLearnEnabled', 'autoLearnMode', 'seeds',
         ]);
         validateCommonRecipe(recipe, path);
+        if (recipe.positiveSuffix !== undefined) requireString(recipe.positiveSuffix, 'generationRecipe.positiveSuffix', { allowEmpty: true });
         if (recipe.presetId !== undefined) requireString(recipe.presetId, 'generationRecipe.presetId', { allowEmpty: true });
         if (recipe.vibeReferences !== undefined) {
             if (!Array.isArray(recipe.vibeReferences)) throw invalid('generationRecipe.vibeReferences must be an array');

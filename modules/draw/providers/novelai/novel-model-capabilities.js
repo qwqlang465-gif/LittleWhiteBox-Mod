@@ -11,9 +11,7 @@ export const NOVEL_PROMPT_GUIDES = Object.freeze({
     V5: 'v5',
 });
 
-// Product limit shared by the planner and settings.
-// This size was verified with the drawing schema on Gemini native tools.
-export const NOVEL_V5_MAX_CHARACTERS = 10;
+export const NOVEL_V5_MAX_CHARACTERS = 22;
 
 const LEGACY_CAPABILITY = Object.freeze({
     family: 'legacy',

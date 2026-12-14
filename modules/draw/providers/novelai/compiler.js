@@ -1,9 +1,9 @@
-import { isNovelFixedDrawSize } from '../../shared/draw-size.js';
+import { isBoundedDrawSize, isNovelFixedDrawSize } from '../../shared/draw-size.js';
 import { createIdentifier as createVibeCacheKey } from '../../../../shared/common/identifier.js';
 import { assembleCharacterPrompts, joinTags, removeDuplicateTags } from '../../shared/character-prompts.js';
 import { getNovelModelCapability, isNovelV5Model, supportsNovelCharacterReference } from './novel-model-capabilities.js';
 import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-request-config.js';
-import { buildNovelV5RequestBody, findNovelTextBlock } from './novel-v5-request.js';
+import { buildNovelV5RequestBody, findNovelTextBlock, mapNovelVisualPrompt } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
 import referenceContract from './character-reference-contract.cjs';
 
@@ -219,7 +219,8 @@ export function buildNovelAIRequestBody({
 }
 
 function mergeNovelRegistryCharacter(slot, profiles) {
-    const { characterId, profile: _declaration, ...prompt } = slot;
+    const { characterId, ...prompt } = slot;
+    delete prompt.profile;
     if (characterId === undefined) return prompt;
     const profile = profiles?.get(characterId);
     if (!profile) console.warn(`找不到当前聊天的人物档案：${characterId}`);
@@ -230,15 +231,19 @@ function mergeNovelRegistryCharacter(slot, profiles) {
     const species = profile.identity?.species?.trim();
     const visuals = joinTags(...fixed, ...inherited);
     const archived = joinTags(species?.toLowerCase() === 'unknown' ? '' : removeDuplicateTags(species, visuals), visuals);
-    return { ...prompt, prompt: joinTags(archived, removeDuplicateTags(prompt.prompt, archived)) };
+    return { ...prompt, prompt: mapNovelVisualPrompt(prompt.prompt, visual =>
+        joinTags(archived, removeDuplicateTags(visual, archived))) };
 }
 
-export function joinNovelScene(prefix, scene) {
-    const source = String(scene ?? '');
-    const textStart = findNovelTextBlock(source);
-    if (textStart < 0) return joinTags(prefix, source);
-    const visual = joinTags(prefix, source.slice(0, textStart));
-    return (visual ? visual + '\n' : '') + source.slice(textStart);
+export function joinNovelScene(prefix, scene, suffix) {
+    return mapNovelVisualPrompt(scene, visual => joinTags(prefix, visual, suffix));
+}
+
+function hasSpread(value) {
+    const source = String(value ?? '');
+    const index = findNovelTextBlock(source);
+    return /見開きページ|2ページ見開き|見開き|double-page spread|2-page spread|wide spread/i
+        .test(index < 0 ? source : source.slice(0, index));
 }
 
 export function compileNovelPromptForTask(task, recipe = {}) {
@@ -252,7 +257,7 @@ export function compileNovelPromptForTask(task, recipe = {}) {
         throw new Error('找不到可用的人物档案正面词，正文绘图指令缺少正面提示词');
     }
     return {
-        scene: joinNovelScene(recipe.positivePrefix, task?.scene),
+        scene: joinNovelScene(recipe.positivePrefix, task?.scene, recipe.positiveSuffix),
         negativePrompt: task?.novelBody ? joinTags(recipe.negativePrefix, task.negativePrompt)
             : String(task?.negativePrompt ?? recipe.negativePrefix ?? ''),
         characterPrompts,
@@ -270,17 +275,26 @@ export function compileNovelImageRequest(request, generationRecipe, seed) {
     const apiUrl = recipe.resolveForBackend === false
         ? resolveNovelAIImageApi(recipe.apiBaseUrl, capability.transport)
         : resolveNovelAIBackendImageApi(recipe.apiBaseUrl, capability.transport, recipe.baseHref);
+    const payload = buildNovelAIRequestBody({
+        scene: request?.scene,
+        characterPrompts: request?.characterPrompts || [],
+        negativePrompt: request?.negativePrompt,
+        params,
+        seed,
+        vibeReferences: request?.vibeReferences ?? recipe.vibeReferences ?? [],
+    });
+    const { width, height } = payload.parameters;
+    if (capability.family === 'v5' && !request?.lockSize && width < height
+        && width % 64 === 0 && height % 64 === 0 && isBoundedDrawSize(`${height}x${width}`)
+        && (hasSpread(request?.scene) || payload.parameters.characterPrompts.some(slot => hasSpread(slot.prompt)))) {
+        payload.parameters.width = height;
+        payload.parameters.height = width;
+        console.info(`[NovelAI V5] 跨页 ${height}×${width}`);
+    }
     return {
         apiUrl,
         legacyBaseUrl: String(recipe.apiBaseUrl || ''),
-        payload: buildNovelAIRequestBody({
-            scene: request?.scene,
-            characterPrompts: request?.characterPrompts || [],
-            negativePrompt: request?.negativePrompt,
-            params,
-            seed,
-            vibeReferences: request?.vibeReferences ?? recipe.vibeReferences ?? [],
-        }),
+        payload,
         isV5: capability.transport === 'msgpack-stream',
         transport,
     };
@@ -375,10 +389,11 @@ export function compile(scenePlan, generationRecipe) {
             : selectImageReferences(continuityChars, knownById,
                 task.bodyVibe === 'off' ? { ...recipe, vibeReferences: [] } : recipe);
         const params = applyBodyOverrides(task, recipe);
-        const sizing = task.bodyParams?.width !== undefined || task.bodyParams?.height !== undefined
-            ? { ...recipe, overrideSize: 'default' } : recipe;
+        const explicitSize = task.bodyParams?.width !== undefined || task.bodyParams?.height !== undefined;
+        const sizing = explicitSize ? { ...recipe, overrideSize: 'default' } : recipe;
         const image = compileNovelImageRequest({
             ...promptData, orientation: task.orientation, params, vibeReferences,
+            lockSize: explicitSize || Boolean(task.bodyOperation),
         }, sizing, normalizeSeed(task.bodyParams?.seed ?? recipe.seeds[index], index));
         const artifact = {
             task,

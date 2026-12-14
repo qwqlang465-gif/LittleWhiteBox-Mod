@@ -1,6 +1,7 @@
 import {
     getNovelModelCapability,
     NOVEL_MODEL_IDS,
+    NOVEL_V5_MAX_CHARACTERS,
 } from './novel-model-capabilities.js';
 
 export const V5_QUALITY_PRESETS = Object.freeze({
@@ -21,7 +22,6 @@ export const V5_QUALITY_IDS = Object.freeze(Object.keys(V5_QUALITY_PRESETS));
 export const V5_UC_IDS = Object.freeze(Object.keys(V5_UC_PRESETS));
 
 const MAX_SEED = 0xFFFFFFFF;
-const V5_REQUEST_CHARACTER_LIMIT = 22;
 
 export class NovelV5RequestError extends Error {
     constructor(message, code = 'V5_REQUEST_INVALID') {
@@ -96,22 +96,27 @@ export function findNovelTextBlock(source) {
     return source.search(/^[^\S\r\n]*Text[^\S\r\n]*:/im);
 }
 
+export function mapNovelVisualPrompt(value, format) {
+    const source = String(value ?? '');
+    const index = findNovelTextBlock(source);
+    if (index < 0) return format(source);
+    const visual = source.slice(0, index).trimEnd();
+    const result = format(visual);
+    return result + (result && index === 0 ? '\n' : '') + source.slice(visual.length);
+}
+
 export function appendV5AutomaticPrompt(scene, suffixes = []) {
-    const source = String(scene || '').trim();
-    const textBlockIndex = findNovelTextBlock(source);
-    const promptBody = (textBlockIndex < 0 ? source : source.slice(0, textBlockIndex)).trimEnd();
-    const existingParts = new Set(
-        promptBody.split(',').map(cleanPromptPart).filter(Boolean).map(part => part.toLowerCase()),
-    );
-    const automatic = joinPromptParts(
-        ...suffixes
-            .flatMap(value => String(value || '').split(','))
-            .filter(value => !existingParts.has(cleanPromptPart(value).toLowerCase())),
-    );
-    if (!automatic) return source;
-    if (textBlockIndex < 0) return joinPromptParts(source, automatic);
-    const textBlock = source.slice(textBlockIndex).trimStart();
-    return `${joinPromptParts(promptBody, automatic)}\n${textBlock}`.trim();
+    return mapNovelVisualPrompt(scene, promptBody => {
+        const existingParts = new Set(
+            promptBody.split(',').map(cleanPromptPart).filter(Boolean).map(part => part.toLowerCase()),
+        );
+        const automatic = joinPromptParts(
+            ...suffixes
+                .flatMap(value => String(value || '').split(','))
+                .filter(value => !existingParts.has(cleanPromptPart(value).toLowerCase())),
+        );
+        return automatic ? joinPromptParts(promptBody, automatic) : promptBody.trim();
+    });
 }
 
 export function buildNovelV5RequestBody({ scene, characterPrompts = [], negativePrompt, params = {}, seed }) {
@@ -126,9 +131,9 @@ export function buildNovelV5RequestBody({ scene, characterPrompts = [], negative
     if (!Array.isArray(characterPrompts)) {
         throw new NovelV5RequestError('NovelAI V5 characterPrompts 必须是数组');
     }
-    if (characterPrompts.length > V5_REQUEST_CHARACTER_LIMIT) {
+    if (characterPrompts.length > NOVEL_V5_MAX_CHARACTERS) {
         throw new NovelV5RequestError(
-            `NovelAI V5 每张图最多支持 ${V5_REQUEST_CHARACTER_LIMIT} 个角色提示词`,
+            `NovelAI V5 每张图最多支持 ${NOVEL_V5_MAX_CHARACTERS} 个角色提示词`,
             'V5_CHARACTER_LIMIT_EXCEEDED',
         );
     }
@@ -151,7 +156,11 @@ export function buildNovelV5RequestBody({ scene, characterPrompts = [], negative
     if (normalizedSeed === undefined) {
         throw new NovelV5RequestError('NovelAI V5 seed 不能为空');
     }
-    const sampler = medium ? 'k_euler_ancestral' : normalizeRequiredText(params.sampler, 'sampler', 'k_euler_ancestral');
+    let sampler = medium ? 'k_euler_ancestral' : normalizeRequiredText(params.sampler, 'sampler', 'k_euler_ancestral');
+    if (/^ddim(?:_v3)?$/i.test(sampler)) {
+        console.warn(`[NovelAI V5] ${sampler} → k_euler`);
+        sampler = 'k_euler';
+    }
     const scheduler = normalizeRequiredText(params.scheduler, 'scheduler', 'karras');
     const qualityPresetId = normalizePresetId(
         params.v5QualityPresetId,

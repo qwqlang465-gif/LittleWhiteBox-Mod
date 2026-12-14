@@ -997,6 +997,7 @@ function normalizeParamsPreset(preset, index) {
         id: String(source.id || `params-${Date.now()}-${index}`),
         name: String(source.name || `配置-${index + 1}`),
         positivePrefix: String(source.positivePrefix || ''),
+        ...(source.positiveSuffix && { positiveSuffix: String(source.positiveSuffix) }),
         negativePrefix: String(source.negativePrefix || ''),
         thumbnail: String(source.thumbnail || ''),
         vibe: normalizePresetVibe(source.vibe),
@@ -1819,6 +1820,7 @@ export function createNovelGenerationRecipe({
         params: cloneSettingsObject(params),
         presetId: String(preset?.id || ''),
         positivePrefix: preset?.positivePrefix || '',
+        ...(preset?.positiveSuffix && { positiveSuffix: preset.positiveSuffix }),
         negativePrefix: preset?.negativePrefix || '',
         vibeReferences: Array.isArray(vibeReferences) ? cloneSettingsObject(vibeReferences) : [],
         ...(preset?.vibe?.preferCharacterReference === true ? { preferCharacterReference: true } : {}),
@@ -2396,8 +2398,8 @@ export const novelPublicGeneration = {
             if (!allowed.includes(field)) throw new MediaApiError('unsupported_field', { field: `params.${field}` });
         }
         const requestConfig = snapshotNovelRequestConfig(settings, settings, DEFAULT_SETTINGS.timeout);
-        const config = { ...requestConfig,
-            overrideSize: request.params?.width !== undefined || request.params?.height !== undefined ? 'default' : requestConfig.overrideSize };
+        const explicitSize = request.params?.width !== undefined || request.params?.height !== undefined;
+        const config = { ...requestConfig, overrideSize: explicitSize ? 'default' : requestConfig.overrideSize };
         const sampleCount = request.params?.n_samples ?? 1;
         if (sampleCount !== 1 && sampleCount !== 2) {
             throw new MediaApiError('invalid_request', { field: 'params.n_samples' });
@@ -2408,14 +2410,15 @@ export const novelPublicGeneration = {
         let prepared, vibeReferences;
         try {
             // An explicit size belongs to this call, not the floating-panel size override.
-            if (request.params?.width !== undefined || request.params?.height !== undefined) {
+            if (explicitSize) {
                 const sized = prepareNovelImageRequest({ params }, requestConfig);
                 params.width = request.params?.width ?? sized.payload.parameters.width;
                 params.height = request.params?.height ?? sized.payload.parameters.height;
             }
             vibeReferences = await ensurePresetVibeReady(settings, { ...preset, params }, { signal });
             prepared = prepareNovelImageRequest({
-                scene: joinNovelScene(request.positivePrefix ?? preset.positivePrefix, request.prompt),
+                scene: joinNovelScene(request.positivePrefix ?? preset.positivePrefix, request.prompt, preset.positiveSuffix),
+                lockSize: explicitSize,
                 negativePrompt: request.negativePrompt ?? preset.negativePrefix ?? '',
                 characterPrompts: request.characterPrompts || [], params,
                 vibeReferences,
@@ -2869,7 +2872,7 @@ async function saveEditedTags(container) {
     try {
         const { notice } = await persistCardTagEdits(container, (tags, characters, record) => {
             const preset = getActiveParamsPreset();
-            return { positive: joinNovelScene(preset?.positivePrefix, tags),
+            return { positive: joinNovelScene(preset?.positivePrefix, tags, preset?.positiveSuffix),
                 negativePrompt: record?.negativePrompt ?? preset?.negativePrefix ?? '' };
         });
         observeBackgroundTask(toggleEditPanel(container, false), { source: import.meta.url, operation: 'saveEditedTags' });
@@ -4159,7 +4162,7 @@ async function handleFrameMessage(event) {
                 if (opPayload.operation === 'precise-reference') {
                     const seed = createNovelRequestSeed(params);
                     const prepared = prepareNovelImageRequest({
-                        scene: joinNovelScene(preset?.positivePrefix || '', opPayload.scene || ''),
+                        scene: joinNovelScene(preset?.positivePrefix, opPayload.scene, preset?.positiveSuffix),
                         negativePrompt: opPayload.negativePrompt ?? preset?.negativePrefix ?? '',
                         characterPrompts: [],
                         params,
@@ -4207,7 +4210,7 @@ async function handleFrameMessage(event) {
                         ...(opPayload.height ? { height: opPayload.height } : {}),
                     },
                     model: opPayload.model || params.model,
-                    scene: joinNovelScene(preset?.positivePrefix || '', opPayload.scene || ''),
+                    scene: joinNovelScene(preset?.positivePrefix, opPayload.scene, preset?.positiveSuffix),
                     negativePrompt: opPayload.negativePrompt ?? preset?.negativePrefix ?? '',
                 };
 
@@ -5328,7 +5331,7 @@ async function handleFrameMessage(event) {
                 const settings = cloneSettingsObject(getRuntimeSettings());
                 const vibeReferences = await ensurePresetVibeReady(settings, preset);
                 const tags = (typeof data.tags === 'string' && data.tags.trim()) ? data.tags.trim() : '1girl, smile';
-                const scene = joinNovelScene(preset?.positivePrefix, tags);
+                const scene = joinNovelScene(preset?.positivePrefix, tags, preset?.positiveSuffix);
                 const request = {
                     scene, characterPrompts: [], negativePrompt: preset?.negativePrefix || '',
                     params: preset?.params || {}, vibeReferences, generationConfig: settings,
