@@ -134,4 +134,18 @@ test('comic: folds multiline visual and negative lines while preserving Text new
     const dom = findRenderedChatImageTags(document.querySelector('div'), [cand]);
     assert.equal(dom.matched.length, 1);
     assert.equal(dom.matched[0].candidate, cand);
+
+    const tolerant = one([
+        '@page: 1girl, comic, single panel, park.',
+        '@negative: 4koma, extra limbs',
+        '@non_character: sound effects',
+        'Text：咚！   ',
+        '@character: C1',
+        'young woman, black hair',
+        'Text：喂，别走！   ',
+        '@negative: male',
+    ].join('\n')).novelAI;
+    assert.equal(tolerant.scene, '1girl, comic, single panel, park. sound effects\nText: 咚！');
+    assert.equal(tolerant.negativePrompt, '4koma, extra limbs');
+    assert.deepEqual(tolerant.characterPrompts, [{ prompt: 'young woman, black hair\nText: 喂，别走！', uc: 'male' }]);
 });

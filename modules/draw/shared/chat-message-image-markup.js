@@ -1,5 +1,4 @@
 import { collectFilterRuleRanges } from './scene-source.js';
-import { findNovelTextBlock } from '../providers/novelai/novel-v5-request.js';
 export { collectFilterRuleRanges };
 
 export function normalizeChatMessageImageTags(value) {
@@ -149,6 +148,14 @@ function joinVisualLines(text) {
         .reduce((all, part) => all ? all + (/[.。!?！？]$/.test(all) ? ' ' : ', ') + part : part, '');
 }
 
+function findComicTextBlock(source) {
+    return source.search(/^[^\S\r\n]*Text[^\S\r\n]*[:：]/im);
+}
+
+function normalizeComicTextBlock(textBlock) {
+    return textBlock.replace(/^([^\S\r\n]*Text)[^\S\r\n]*[:：][^\S\r\n]*/i, '$1: ').trimEnd();
+}
+
 function parseComicBody(raw) {
     if (raw.length > 24000) throw new RangeError('漫画绘图指令过长，最多 24000 字符');
     const characters = [], visuals = [], texts = [], negatives = [];
@@ -162,7 +169,7 @@ function parseComicBody(raw) {
         if (!section) throw new TypeError('漫画正文必须从 @page 开始');
         if (value.length > 8000) throw new RangeError('漫画单段提示词不能超过 8000 字符');
         if (section === 'character') {
-            const index = findNovelTextBlock(value);
+            const index = findComicTextBlock(value);
             if (index < 0) {
                 slot.positive = joinVisualLines(value);
             } else {
@@ -170,26 +177,29 @@ function parseComicBody(raw) {
                 const breakMatch = before.match(/\r?\n[ \t]*$/);
                 const visual = joinVisualLines(before);
                 const sep = visual ? (breakMatch ? breakMatch[0] : '\n') : '';
-                slot.positive = visual + sep + value.slice(index);
+                slot.positive = visual + sep + normalizeComicTextBlock(value.slice(index));
             }
         } else if (section === 'negative') {
             const negative = joinVisualLines(value);
             if (slot) slot.negative = [slot.negative, negative].filter(Boolean).join(', ');
             else if (negative) negatives.push(negative);
         } else {
-            const index = findNovelTextBlock(value);
+            const index = findComicTextBlock(value);
             const visual = joinVisualLines(index < 0 ? value : value.slice(0, index));
             if (visual) visuals.push(visual);
             if (index >= 0) {
-                const text = value.slice(index).replace(/^\s*Text\s*:/i, '').trim();
+                const text = value.slice(index).replace(/^\s*Text\s*[:：]/i, '').trim();
                 if (text) texts.push(text);
             }
         }
     }
 
     for (const line of raw.split(/(?<=\n)|(?<=\r)(?!\n)/)) {
-        const marker = line.trim().match(/^@(\S*)(?:\s+(.*))?$/);
-        if (!marker) { buffer += line; continue; }
+        const marker = line.trim().match(/^@([a-z_]+)[:：]?(?:\s+(.*))?$/i);
+        if (!marker) {
+            if (/^@\S*/.test(line.trim())) throw new TypeError('未知漫画标记：' + line.trim().split(/\s+/)[0]);
+            buffer += line; continue;
+        }
         const name = marker[1].toLowerCase();
         const arg = (marker[2] || '').replace(/(?:^|\s+)#.*$/, '').trim();
         if (name === 'position') {
@@ -226,8 +236,8 @@ function parseComicBody(raw) {
         } else if (name !== 'negative') {
             throw new TypeError('未知漫画标记：@' + marker[1]);
         }
-        if (arg && name !== 'panel' && name !== 'character') throw new TypeError('@' + name + ' 的正文请另起一行');
         section = name;
+        if (arg && name !== 'panel' && name !== 'character') buffer += arg + '\n';
     }
     finish();
     if (!hasPage) throw new TypeError('漫画指令缺少 @page');
@@ -235,7 +245,7 @@ function parseComicBody(raw) {
         throw new TypeError('@position manual 下每个角色都必须指定 @center');
     }
     if (!visuals.length && !characters.some(({ positive }) => {
-        const index = findNovelTextBlock(positive);
+        const index = findComicTextBlock(positive);
         return (index < 0 ? positive : positive.slice(0, index)).replace(/[,，\s]/g, '');
     })) throw new TypeError('漫画指令缺少正面视觉词');
     const visual = visuals.reduce((all, part) => all ? all + (/[.。!?！？]$/.test(all) ? ' ' : ', ') + part : part, '');
