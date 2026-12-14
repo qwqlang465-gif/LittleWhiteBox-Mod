@@ -65,7 +65,8 @@ test('comic: shared limits and clear syntax failures', () => {
     for (const [source, error] of [
         [many + '\n@character\nfox', /22/], ['@panel\nsky', /@page/], ['@page\nsky\n@typo', /@typo/],
         ['@page\nText: Hello', /正面|视觉/], ['@page\n@negative\nbad', /正面|视觉/],
-        ['@position manual\n@page\nsky\n@character\ncat', /@center/], ['@page\nsky\n@position manual', /@position/],
+        ['@position manual\n@page\nsky\n@character\ncat', /@center/], ['@page\nsky\n@position bogus', /@position/],
+        ['@position auto\n@page\nsky\n@position manual', /@position/],
         ['@page\nsky\n@center 0,0', /@center/], ['@page\n@character\ncat\n@center 0,1.2', /center/],
         ['@page\n@character\ncat\n@center 0,', /center/], ['@page\n@character\ncat\n@id a/b', /档案/],
         ['@page\n' + 'x'.repeat(8001), /8000/], ['@page\n' + 'x'.repeat(24001), /过长|24000/],
@@ -162,5 +163,17 @@ test('comic: folds multiline visual and negative lines while preserving Text new
     assert.deepEqual(inlineTag.characterPrompts, [
         { prompt: '1.1::nozomi (blue archive)::, blue archive, petite teen girl, light green hair', uc: '' },
         { prompt: '1.1::hikari (blue archive)::, blue archive, light green hair, looking up', uc: '' },
+    ]);
+
+    const latePos = compile([
+        '@page', '1boy, 2girls, comic, single panel, room.',
+        '@position', 'manual',
+        '@character C1', 'girl on left', '@position 0.26, 0.64',
+        '@character C2', 'boy in center', '@center', '(0.50, 0.36)',
+        '@character C3', 'girl on right', '@center x: 0.74, y: 0.64',
+    ].join('\n'));
+    assert.equal(latePos.v4_prompt.use_coords, true);
+    assert.deepEqual(latePos.v4_prompt.caption.char_captions.map(c => c.centers[0]), [
+        { x: 0.26, y: 0.64 }, { x: 0.5, y: 0.36 }, { x: 0.74, y: 0.64 },
     ]);
 });

@@ -164,11 +164,48 @@ function stripComicSlotLabel(name, arg) {
     return arg.replace(pattern, '').trim();
 }
 
+function parseComicCenter(arg) {
+    const clean = arg.replace(/^[([（【]+|[)\]）】]+$/g, '').trim();
+    const coords = clean.split(/[,，]/).map(v => v.trim().replace(/^[xy]\s*[:=：]\s*/i, '').trim());
+    if (coords.length !== 2 || coords.some(v => !v)) {
+        throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
+    }
+    return { x: coords[0], y: coords[1] };
+}
+
 function parseComicBody(raw) {
     if (raw.length > 24000) throw new RangeError('漫画绘图指令过长，最多 24000 字符');
     const characters = [], visuals = [], texts = [], negatives = [];
-    let position, section, slot, buffer = '';
+    let position, section, slot, pendingDirective, buffer = '';
     let hasPage = false;
+
+    function applyPosition(arg) {
+        if (slot && /[,，]/.test(arg)) {
+            if (slot.center) throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
+            slot.center = parseComicCenter(arg);
+            return;
+        }
+        const mode = arg.replace(/[.,。，;\s]+$/g, '').toLowerCase();
+        if (!/^(auto|manual)$/.test(mode)) {
+            throw new TypeError('@position 只能声明 auto 或 manual');
+        }
+        if (position && position !== mode) {
+            throw new TypeError('@position 不能同时声明 auto 和 manual');
+        }
+        position = mode;
+    }
+
+    function applyCenter(arg) {
+        if (!slot) throw new TypeError('@center 必须属于 @character');
+        if (slot.center) throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
+        slot.center = parseComicCenter(arg);
+    }
+
+    function applyId(arg) {
+        if (!slot) throw new TypeError('@id 必须属于 @character');
+        if (slot.characterId !== undefined) throw new TypeError('同一角色不能重复声明 @id');
+        slot.characterId = arg;
+    }
 
     function finish() {
         const value = buffer.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '');
@@ -203,33 +240,38 @@ function parseComicBody(raw) {
     }
 
     for (const line of raw.split(/(?<=\n)|(?<=\r)(?!\n)/)) {
-        const marker = line.trim().match(/^@([a-z_]+)[:：]?(?:\s+(.*))?$/i);
+        const trimmed = line.trim();
+        if (pendingDirective) {
+            if (!trimmed) continue;
+            if (trimmed.startsWith('@')) {
+                throw new TypeError(`@${pendingDirective} 缺少参数`);
+            }
+            const val = trimmed.replace(/(?:^|\s+)#.*$/, '').trim();
+            const dir = pendingDirective;
+            pendingDirective = undefined;
+            if (dir === 'position') applyPosition(val);
+            else if (dir === 'center') applyCenter(val);
+            else applyId(val);
+            continue;
+        }
+        const marker = trimmed.match(/^@([a-z_]+)[:：]?(?:\s+(.*))?$/i);
         if (!marker) {
-            if (/^@\S*/.test(line.trim())) throw new TypeError('未知漫画标记：' + line.trim().split(/\s+/)[0]);
+            if (/^@\S*/.test(trimmed)) throw new TypeError('未知漫画标记：' + trimmed.split(/\s+/)[0]);
             buffer += line; continue;
         }
         const name = marker[1].toLowerCase();
         const arg = (marker[2] || '').replace(/(?:^|\s+)#.*$/, '').trim();
         if (name === 'position') {
-            if (hasPage || position || !/^(auto|manual)$/i.test(arg)) {
-                throw new TypeError('@position 只能在 @page 前声明一次 auto 或 manual');
-            }
-            position = arg.toLowerCase();
+            if (!arg) { pendingDirective = 'position'; continue; }
+            applyPosition(arg);
             continue;
         }
         if (name !== 'page' && !hasPage) throw new TypeError('漫画指令缺少 @page，不能先写 @' + name);
         if (name === 'center' || name === 'id') {
             if (!slot) throw new TypeError('@' + name + ' 必须属于 @character');
-            if (name === 'center') {
-                const coords = arg.split(/[,，]/);
-                if (slot.center || coords.length !== 2 || coords.some(v => !v.trim())) {
-                    throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
-                }
-                slot.center = { x: coords[0].trim(), y: coords[1].trim() };
-            } else {
-                if (slot.characterId !== undefined) throw new TypeError('同一角色不能重复声明 @id');
-                slot.characterId = arg;
-            }
+            if (!arg) { pendingDirective = name; continue; }
+            if (name === 'center') applyCenter(arg);
+            else applyId(arg);
             continue;
         }
         finish();
@@ -248,6 +290,7 @@ function parseComicBody(raw) {
         const inline = (name === 'panel' || name === 'character') ? stripComicSlotLabel(name, arg) : arg;
         if (inline) buffer += inline + '\n';
     }
+    if (pendingDirective) throw new TypeError(`@${pendingDirective} 缺少参数`);
     finish();
     if (!hasPage) throw new TypeError('漫画指令缺少 @page');
     if (position === 'manual' && characters.some(c => !c.center)) {
