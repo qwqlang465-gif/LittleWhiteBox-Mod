@@ -156,6 +156,14 @@ function normalizeComicTextBlock(textBlock) {
     return textBlock.replace(/^([^\S\r\n]*Text)[^\S\r\n]*[:：][^\S\r\n]*/i, '$1: ').trimEnd();
 }
 
+function stripComicSlotLabel(name, arg) {
+    if (!arg) return '';
+    const pattern = name === 'panel'
+        ? /^(?:p\d+|panel\s*\d+|\d+$)(?:[:：]\s*|\s+|$)/i
+        : /^(?:c\d+|char(?:acter)?\s*\d+|\d+$)(?:[:：]\s*|\s+|$)/i;
+    return arg.replace(pattern, '').trim();
+}
+
 function parseComicBody(raw) {
     if (raw.length > 24000) throw new RangeError('漫画绘图指令过长，最多 24000 字符');
     const characters = [], visuals = [], texts = [], negatives = [];
@@ -237,7 +245,8 @@ function parseComicBody(raw) {
             throw new TypeError('未知漫画标记：@' + marker[1]);
         }
         section = name;
-        if (arg && name !== 'panel' && name !== 'character') buffer += arg + '\n';
+        const inline = (name === 'panel' || name === 'character') ? stripComicSlotLabel(name, arg) : arg;
+        if (inline) buffer += inline + '\n';
     }
     finish();
     if (!hasPage) throw new TypeError('漫画指令缺少 @page');

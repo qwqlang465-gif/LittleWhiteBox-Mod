@@ -148,4 +148,19 @@ test('comic: folds multiline visual and negative lines while preserving Text new
     assert.equal(tolerant.scene, '1girl, comic, single panel, park. sound effects\nText: 咚！');
     assert.equal(tolerant.negativePrompt, '4koma, extra limbs');
     assert.deepEqual(tolerant.characterPrompts, [{ prompt: 'young woman, black hair\nText: 喂，别走！', uc: 'male' }]);
+
+    const inlineTag = one([
+        '@page', '1girl, comic, 2 panels, cafe.',
+        '@panel P1: Top panel: sunlit cafe',
+        '@character 1.1::nozomi (blue archive)::, blue archive',
+        'petite teen girl, light green hair',
+        '@panel Bottom panel: close-up',
+        '@character C2: 1.1::hikari (blue archive)::, blue archive',
+        'light green hair, looking up',
+    ].join('\n')).novelAI;
+    assert.equal(inlineTag.scene, '1girl, comic, 2 panels, cafe. Top panel: sunlit cafe, Bottom panel: close-up');
+    assert.deepEqual(inlineTag.characterPrompts, [
+        { prompt: '1.1::nozomi (blue archive)::, blue archive, petite teen girl, light green hair', uc: '' },
+        { prompt: '1.1::hikari (blue archive)::, blue archive, light green hair, looking up', uc: '' },
+    ]);
 });
