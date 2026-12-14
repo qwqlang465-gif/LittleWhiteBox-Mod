@@ -137,6 +137,18 @@ function readBodyJson(input) {
     }
 }
 
+const TRANSPARENT_INLINE = new Set(['q', 'game']);
+function blockContainer(element) {
+    let cur = element;
+    while (cur && TRANSPARENT_INLINE.has(cur.localName)) cur = cur.parentElement;
+    return cur;
+}
+
+function joinVisualLines(text) {
+    return text.split(/\r?\n/).map(line => line.trim().replace(/[,，\s]+$/, '')).filter(Boolean)
+        .reduce((all, part) => all ? all + (/[.。!?！？]$/.test(all) ? ' ' : ', ') + part : part, '');
+}
+
 function parseComicBody(raw) {
     if (raw.length > 24000) throw new RangeError('漫画绘图指令过长，最多 24000 字符');
     const characters = [], visuals = [], texts = [], negatives = [];
@@ -150,14 +162,23 @@ function parseComicBody(raw) {
         if (!section) throw new TypeError('漫画正文必须从 @page 开始');
         if (value.length > 8000) throw new RangeError('漫画单段提示词不能超过 8000 字符');
         if (section === 'character') {
-            slot.positive = value;
+            const index = findNovelTextBlock(value);
+            if (index < 0) {
+                slot.positive = joinVisualLines(value);
+            } else {
+                const before = value.slice(0, index);
+                const breakMatch = before.match(/\r?\n[ \t]*$/);
+                const visual = joinVisualLines(before);
+                const sep = visual ? (breakMatch ? breakMatch[0] : '\n') : '';
+                slot.positive = visual + sep + value.slice(index);
+            }
         } else if (section === 'negative') {
-            const negative = value.trim().replace(/[,，\s]+$/, '');
+            const negative = joinVisualLines(value);
             if (slot) slot.negative = [slot.negative, negative].filter(Boolean).join(', ');
             else if (negative) negatives.push(negative);
         } else {
             const index = findNovelTextBlock(value);
-            const visual = (index < 0 ? value : value.slice(0, index)).trim().replace(/[,，\s]+$/, '');
+            const visual = joinVisualLines(index < 0 ? value : value.slice(0, index));
             if (visual) visuals.push(visual);
             if (index >= 0) {
                 const text = value.slice(index).replace(/^\s*Text\s*:/i, '').trim();
@@ -217,7 +238,7 @@ function parseComicBody(raw) {
         const index = findNovelTextBlock(positive);
         return (index < 0 ? positive : positive.slice(0, index)).replace(/[,，\s]/g, '');
     })) throw new TypeError('漫画指令缺少正面视觉词');
-    const visual = visuals.reduce((all, part) => all ? all + (all.endsWith('.') ? ' ' : ', ') + part : part, '');
+    const visual = visuals.reduce((all, part) => all ? all + (/[.。!?！？]$/.test(all) ? ' ' : ', ') + part : part, '');
     return { positive: visual + (texts.length ? '\nText: ' + texts.join('\n\n') : ''),
         negative: negatives.join(', '), characters };
 }
@@ -371,25 +392,26 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
         const node = walker.currentNode;
         if (node.nodeType === 1) {
             const rendered = renderedTags.get(node);
-            if (!rendered && node.localName === 'br' && parent === node.parentElement) {
+            if (!rendered && node.localName === 'br' && parent === blockContainer(node.parentElement)) {
                 if (!node.nextSibling?.nodeValue?.startsWith('\n')) text += '\n';
                 continue;
             }
             // Showdown turns a blank line into sibling paragraphs. Only join direct
-            // neighbors within this message, never across cards or other blocks.
-            if (!rendered && node.localName === 'p' && node.parentElement === root
-                && parent?.localName === 'p' && node.previousElementSibling === parent) {
+            // neighbors within the same block container, never across cards or other blocks.
+            if (!rendered && node.localName === 'p'
+                && parent?.localName === 'p' && node.parentElement === parent.parentElement
+                && node.previousElementSibling === parent) {
                 text += '\n\n';
                 parent = node;
                 continue;
             }
-            if (rendered || node.localName !== 'q') flush();
+            if (rendered || !TRANSPARENT_INLINE.has(node.localName)) flush();
             if (rendered) visible.push({ node, offset: 0, marker: rendered.candidate.marker });
             continue;
         }
         if (node.parentElement?.closest('code, pre, script, style, textarea, .xb-nd-img')) { flush(); continue; }
-        const container = node.parentElement?.localName === 'q' ? node.parentElement.parentElement : node.parentElement;
-        if (container === root && parent?.localName === 'p' && parent.parentElement === root
+        const container = blockContainer(node.parentElement);
+        if (parent?.localName === 'p' && container === parent.parentElement
             && !node.nodeValue.trim()) continue;
         if (parent !== container) flush();
         parent = container;

@@ -115,3 +115,23 @@ test('comic: Showdown br, CRLF, blank lines and adjacent paragraphs map to origi
         assert.equal(hit.candidate.novelAI.characterPrompts[0].prompt, speech.replaceAll('\n', '\r\n'));
     }
 });
+
+test('comic: folds multiline visual and negative lines while preserving Text newlines and <game> DOM spans', () => {
+    const multi = one([
+        '@page', '1girl, comic, 2 panels', 'rainy street.', 'white border',
+        '@negative', '4koma', 'extra limbs',
+        '@panel P1', 'Top panel: dark sky', 'wet ground.',
+        '@character C1', 'young woman, black hair', 'white coat', 'Text: 第一句', '', '第二句',
+        '@negative', 'male', 'short hair',
+    ].join('\n')).novelAI;
+    assert.equal(multi.scene, '1girl, comic, 2 panels, rainy street. white border, Top panel: dark sky, wet ground.');
+    assert.equal(multi.negativePrompt, '4koma, extra limbs');
+    assert.deepEqual(multi.characterPrompts, [{ prompt: 'young woman, black hair, white coat\nText: 第一句\n\n第二句', uc: 'male, short hair' }]);
+
+    const src = '<game>\n正文。\n[nai-comic]\n@page\nsky\n@character C1\ngirl\nText: 你好\n\n再见\n[/nai-comic]\n</game>';
+    const [cand] = parseChatImageTags(src);
+    const { document } = parseHTML('<div><p><game><br>正文。<br>[nai-comic]<br>@page<br>sky<br>@character C1<br>girl<br>Text: 你好</game></p>\n<p>再见<br>[/nai-comic]<br></game></p></div>');
+    const dom = findRenderedChatImageTags(document.querySelector('div'), [cand]);
+    assert.equal(dom.matched.length, 1);
+    assert.equal(dom.matched[0].candidate, cand);
+});
