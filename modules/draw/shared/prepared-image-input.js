@@ -21,7 +21,10 @@ export function prepareImageInput(provider, tasks, recipe) {
     const metadata = compiledBatch.artifacts.map(({ task, promptData, continuityChars, vibeNames, providerMetadata }) => ({
         ...(provider === 'openai' ? { providerMetadata } : {}),
         ...(novel && task.novelBody && {
-            providerMetadata: { novelBody: task.placement?.novelAI ?? task.sourceImage?.providerMetadata?.novelBody },
+            providerMetadata: {
+                novelBody: task.placement?.novelAI ?? task.sourceImage?.providerMetadata?.novelBody,
+                ...((task.comicMode === true || task.placement?.comic === true || task.sourceImage?.providerMetadata?.comicMode === true) && { comicMode: true }),
+            },
         }),
         presetId: novel ? String(recipe.presetId || '') : '',
         vibeNames: vibeNames || '',

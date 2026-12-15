@@ -143,6 +143,69 @@ export function buildPageRerollRequest(pageNo, sourceMessage, currentPlanning, c
     };
 }
 
+export function reconstructComicSectionFromBody(body, fallbackTags = '') {
+    const scene = String(body?.scene ?? fallbackTags ?? '').trim();
+    const neg = String(body?.negativePrompt ?? '').trim();
+    const chars = Array.isArray(body?.characterPrompts) ? body.characterPrompts : [];
+    const hasManualCenter = chars.some(slot => slot?.center && Number.isFinite(Number(slot.center.x)) && Number.isFinite(Number(slot.center.y)));
+    const chunks = [];
+    if (hasManualCenter) chunks.push('@position manual');
+    chunks.push(`@page\n${scene}`);
+    if (neg) chunks.push(`@negative\n${neg}`);
+    if (chars.length) {
+        chunks.push('@panel P1');
+        chars.forEach((slot, index) => {
+            chunks.push(`@character C${index + 1}\n${String(slot?.prompt || '').trim()}`);
+            if (String(slot?.uc || '').trim()) chunks.push(`@negative\n${String(slot.uc).trim()}`);
+            if (hasManualCenter && slot?.center) chunks.push(`@center ${slot.center.x},${slot.center.y}`);
+        });
+    }
+    return chunks.join('\n\n');
+}
+
+export function updateComicPlanAtPage(message, pageNo, newPlanning) {
+    const pNo = Number(pageNo);
+    const text = String(message || '');
+    const cleanPlanning = String(newPlanning || '').trim();
+    if (!Number.isInteger(pNo) || pNo < 1 || !cleanPlanning || !text) return text;
+    const rx = /<comic_plan\b[^>]*>[\s\S]*?<\/comic_plan>/gi;
+    const matches = [];
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+        matches.push({ start: m.index, end: rx.lastIndex });
+    }
+    if (pNo > matches.length) return text;
+    const target = matches[pNo - 1];
+    return `${text.slice(0, target.start)}<comic_plan>\n${cleanPlanning}\n</comic_plan>${text.slice(target.end)}`;
+}
+
+export function buildSlotRerollRequest({ messageText = '', pageNo = 1, preview = null, fallbackTags = '', requirement = '' } = {}) {
+    const pNo = Math.max(1, Number(pageNo) || 1);
+    const source = String(messageText || '');
+    const mode = detectComicMessageMode(source);
+    const round = extractRoundPlan(source);
+    const planMatches = [...source.matchAll(/<comic_plan\b[^>]*>([\s\S]*?)<\/comic_plan>/gi)];
+    const targetPlan = planMatches[pNo - 1]?.[1]?.trim() || '';
+    const body = preview?.providerMetadata?.novelBody || preview?.placement?.task?.novelAI || null;
+    const reconstructedImage = reconstructComicSectionFromBody(body, preview?.tags || fallbackTags);
+    const roundPart = round ? `<${round.tag}>\n${round.inner}\n</${round.tag}>\n\n` : '';
+    const pageTag = mode === 'new' ? 'comic_plan' : 'thinking';
+    const reference = `<comic_reroll_reference readonly="true">\n${roundPart}<page_reference page="${pNo}">\n<${pageTag}>\n${targetPlan}\n</${pageTag}>\n<image>\n${reconstructedImage}\n</image>\n</page_reference>\n</comic_reroll_reference>`;
+    const reqText = String(requirement || '').trim() || '保持人物、衣着、场景和剧情连续，优化目标页的分镜构图与提示词。';
+    const identity = mode === 'new' ? '角色DNA' : '角色母表';
+    return {
+        mode,
+        reference,
+        userPrompt: [
+            '你正在执行单页漫画重roll。只读参考资料已提供，不得复述、改写或输出其他页面与整轮规划。',
+            `只重写第 ${pNo} 页：必须且只能输出一组 <${pageTag}>...</${pageTag}> 和一组 <image>...</image>。`,
+            '<image> 使用分段文本协议：@page 后按 @panel 编号、@character 编号组织；人物正面词接在人物标记后，独立负面词用 @negative，页面或画格非人物内容用 @non_character；无人物的格只写画格段。自动定位省略坐标，手动定位在 @page 前写 @position manual，并为每个人物写 @center x,y。不要输出 JSON。',
+            `沿用只读参考中的${identity}、已生效外观变化、画风、色彩、对白语言及连续状态。可见人物必须在其所属画格独立写出本镜头可见的完整外观及衣着，不得用编号或前格代替。`,
+            `用户对第 ${pNo} 页的要求：${reqText}`,
+        ].join('\n'),
+    };
+}
+
 export function parseRerollResponse(responseText, mode = 'new') {
     const text = String(responseText || '').trim();
     if (!text) return { ok: false, error: 'AI 返回内容为空' };

@@ -3,7 +3,7 @@ import { createVibeEncodingService } from './vibe-encoding.js';
 import { extractStylesFromPreset, parseMangaStyleImportJson } from './manga-style-library.js';
 import { createApiPresetRotator } from './novel-api-rotation.js';
 import { buildFloorMobi, imageSrcToUint8Array, triggerMobiDownload } from '../../shared/comic-mobi-export.js';
-import { buildPageRerollRequest, findComicPageBlocks, parsePageBlocks, parseRerollResponse, updatePageBlocks } from '../../shared/comic-page-reroll.js';
+import { buildPageRerollRequest, buildSlotRerollRequest, findComicPageBlocks, parsePageBlocks, parseRerollResponse, updateComicPlanAtPage, updatePageBlocks } from '../../shared/comic-page-reroll.js';
 import { projectGalleryPrompt } from '../../shared/gallery-prompt.js';
 import { createIdentifier } from '../../../../shared/common/identifier.js';
 import { clampVibeInfoExtracted, normalizeVibeEncodings, resolvePresetVibes } from './vibe.js';
@@ -2991,11 +2991,13 @@ async function rerollComicPageCard(container) {
         const preview = await getDisplayPreviewForSlot(slotId);
         const request = page?.ok
             ? buildPageRerollRequest(pageNo, message.mes || '', page.planningInner, page.imageInner, requirement)
-            : {
-                mode: 'new',
-                reference: `<page_reference page="${pageNo}">\n<image>\n@page\n${preview?.tags || container.dataset.tags || ''}\n</image>\n</page_reference>`,
-                userPrompt: `请按分段漫画协议重写第 ${pageNo} 页，只输出一组 <comic_plan> 和一组 <image>。\n用户要求：${requirement || '保持剧情与人物连续，优化构图和提示词。'}`,
-            };
+            : buildSlotRerollRequest({
+                messageText: message.mes || '',
+                pageNo,
+                preview,
+                fallbackTags: container.dataset.tags || '',
+                requirement,
+            });
         drawNotify.info(`正在 AI 重 Roll 第 ${pageNo} 页...`, undefined, { timeOut: 3000 });
         const rawResp = await genFn({
             user_input: request.userPrompt,
@@ -3009,6 +3011,12 @@ async function rerollComicPageCard(container) {
         if (blocks.length >= pageNo) {
             message.mes = updatePageBlocks(message.mes || '', pageNo, parsed.planning, parsed.image);
             syncMesToSwipe(message);
+        } else if (parsed.planning) {
+            const nextMes = updateComicPlanAtPage(message.mes || '', pageNo, parsed.planning);
+            if (nextMes !== message.mes) {
+                message.mes = nextMes;
+                syncMesToSwipe(message);
+            }
         }
         const preset = getActiveParamsPreset();
         const compiledPos = joinNovelScene(preset?.positivePrefix, parsed.novelAI.scene, preset?.positiveSuffix);
@@ -3021,6 +3029,7 @@ async function rerollComicPageCard(container) {
                 providerMetadata: {
                     ...preview.providerMetadata,
                     novelBody: parsed.novelAI,
+                    comicMode: true,
                 },
             });
         }

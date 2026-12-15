@@ -14,9 +14,11 @@ import {
 import { createApiPresetRotator } from '../../providers/novelai/novel-api-rotation.js';
 import {
     buildPageRerollRequest,
+    buildSlotRerollRequest,
     detectComicMessageMode,
     parsePageBlocks,
     parseRerollResponse,
+    updateComicPlanAtPage,
     updatePageBlocks,
 } from '../comic-page-reroll.js';
 import { buildFloorMobi } from '../comic-mobi-export.js';
@@ -187,6 +189,35 @@ test('Comic single-page reroll helpers & MOBI builder', () => {
     assert.equal(resp.ok, true);
     const updated = updatePageBlocks(msg, 1, resp.planning, resp.image);
     assert.match(updated, /1girl, close-up/);
+
+    // Verify slot-based reroll after <image> has been replaced by [image:slot-1]
+    const placedMsg = [
+        '<think_nya>\n- 角色DNA:\n  - C1: girl\n</think_nya>',
+        '<comic_plan>\n[Page 1]\n- 布局: 两格\n</comic_plan>',
+        '[image:slot-1]',
+    ].join('\n');
+    const slotReq = buildSlotRerollRequest({
+        messageText: placedMsg,
+        pageNo: 1,
+        preview: {
+            tags: '1girl, comic, 2 panels',
+            providerMetadata: {
+                comicMode: true,
+                novelBody: {
+                    scene: '1girl, comic, 2 panels',
+                    negativePrompt: 'blur',
+                    characterPrompts: [{ prompt: 'girl, smile', uc: 'boy', center: { x: 0.3, y: 0.5 } }],
+                },
+            },
+        },
+        requirement: '改成俯视特写',
+    });
+    assert.match(slotReq.userPrompt, /你正在执行单页漫画重roll/);
+    assert.match(slotReq.reference, /<comic_reroll_reference readonly="true">/);
+    assert.match(slotReq.reference, /@position manual/);
+    assert.match(slotReq.reference, /@center 0\.3,0\.5/);
+    const updatedPlan = updateComicPlanAtPage(placedMsg, 1, '[Page 1]\n- 布局: 俯视特写');
+    assert.match(updatedPlan, /俯视特写/);
 
     const fakePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     const mobi = buildFloorMobi([fakePng, fakePng], '测试漫画');

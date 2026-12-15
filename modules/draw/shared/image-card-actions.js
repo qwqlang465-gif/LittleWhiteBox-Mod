@@ -198,7 +198,10 @@ async function redrawFloorFailed(provider, container, messageId, floor, previous
                 if (saved?.imgId === imgId) record = saved;
             }
             const tags = record?.tags ?? card.dataset.tags;
-            if (!tags?.trim() || hasPreviewImage(record) || record?.providerMetadata?.novelBody || record?.placement?.task?.novelAI) continue;
+            const rawBody = record?.providerMetadata?.novelBody || record?.placement?.task?.novelAI;
+            if (hasPreviewImage(record) || (rawBody && provider !== 'novelai') || (!rawBody && !tags?.trim())) continue;
+            const body = provider === 'novelai' ? rawBody : null;
+            const isComic = Boolean(record?.providerMetadata?.comicMode || record?.placement?.task?.comic);
             // 不传历史合成负向：编译时使用当前全局负向与本图已保存的角色 uc。
             tasks.push({ scene: tags, title: record?.title ?? '', characterPrompts: record?.characterPrompts ?? [],
                 chars: record?.continuityChars ?? [],
@@ -206,6 +209,8 @@ async function redrawFloorFailed(provider, container, messageId, floor, previous
                 ...naturalRedrawGuidance(provider, record),
                 ...(provider === 'novelai' ? { sourceImage: record } : {}),
                 post_prompt: record?.postPrompt ?? '',
+                ...(body && { ...body, novelBody: true }),
+                ...(isComic && { comicMode: true }),
                 placement: { mode: 'existing', slotId } });
         }
         // The last asynchronous lookup may also have replaced an earlier card.
@@ -242,6 +247,7 @@ async function redraw(provider, container) {
         target.assertCurrent();
         const tags = record?.tags ?? container.dataset.tags;
         const body = provider === 'novelai' && (record?.providerMetadata?.novelBody || record?.placement?.task?.novelAI);
+        const isComic = Boolean(record?.providerMetadata?.comicMode || record?.placement?.task?.comic);
         if (!body && !tags?.trim()) throw new Error(DRAW_SLOT_COPY.emptyTags);
         return await generatePreparedChatImages(provider, { ctx, message, messageId, sourceText, swipeIndex,
             tasks: [{ scene: tags, title: record?.title ?? container.dataset.title ?? '', characterPrompts: record?.characterPrompts ?? [],
@@ -252,6 +258,7 @@ async function redraw(provider, container) {
                 ...(provider === 'novelai' ? { sourceImage: record } : {}),
                 post_prompt: record?.postPrompt ?? '',
                 ...(body && { ...body, novelBody: true }),
+                ...(isComic && { comicMode: true }),
                 placement: { mode: 'existing', slotId } }] });
     } finally {
         if (String(getContext().chatId) === String(ctx.chatId)) await renderPreviewsForMessage(messageId, { refreshSlotIds: [slotId] });
