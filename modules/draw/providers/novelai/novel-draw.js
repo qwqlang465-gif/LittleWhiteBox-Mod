@@ -1,5 +1,9 @@
 import { drawNotify } from '../../shared/draw-toast.js';
 import { createVibeEncodingService } from './vibe-encoding.js';
+import { extractStylesFromPreset, parseMangaStyleImportJson } from './manga-style-library.js';
+import { createApiPresetRotator } from './novel-api-rotation.js';
+import { buildFloorMobi, imageSrcToUint8Array, triggerMobiDownload } from '../../shared/comic-mobi-export.js';
+import { buildPageRerollRequest, findComicPageBlocks, parsePageBlocks, parseRerollResponse, updatePageBlocks } from '../../shared/comic-page-reroll.js';
 import { projectGalleryPrompt } from '../../shared/gallery-prompt.js';
 import { createIdentifier } from '../../../../shared/common/identifier.js';
 import { clampVibeInfoExtracted, normalizeVibeEncodings, resolvePresetVibes } from './vibe.js';
@@ -67,6 +71,7 @@ import {
     getDisplayPreviewForSlot,
     storeFailedPlaceholder,
     setSlotSelection,
+    updatePreviewRecord,
     updatePreviewSavedUrl,
     captureGalleryDeletion,
     deleteGallerySelection,
@@ -460,6 +465,7 @@ const DEFAULT_SETTINGS = {
     ...normalizeNovelApiConfig(),
     apiPresets: [],
     activeApiPresetId: null,
+    apiPresetRotationEnabled: false,
     selectedParamsPresetId: null,
     paramsPresets: [],
     vibeLibrary: { singles: [], groups: [] },
@@ -1048,6 +1054,7 @@ function normalizeSettings(saved = {}) {
         mode: source.mode === 'auto' ? 'auto' : 'manual',
         ...normalizeNovelApiConfig(source),
         ...normalizeNovelApiPresets(source),
+        apiPresetRotationEnabled: source.apiPresetRotationEnabled === true,
         selectedParamsPresetId: source.selectedParamsPresetId == null
             ? null
             : String(source.selectedParamsPresetId),
@@ -1998,6 +2005,8 @@ async function executeNovelImageOperation({
     };
 }
 
+const apiPresetRotator = createApiPresetRotator();
+
 async function executePreparedNovelRequest(prepared, requestConfig, signal) {
     const attempt = createImageRequestAttempt();
     const sampleCount = prepared.payload?.parameters?.n_samples ?? 1;
@@ -2013,9 +2022,28 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
         controller.abort();
     }, requestConfig.timeout);
     const startedAt = Date.now();
+    let apiLease = null;
 
     try {
         if (signal?.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+        let effectiveApiKey = requestConfig.apiKey;
+        let effectiveApiUrl = prepared.apiUrl;
+        let effectiveLegacyBaseUrl = prepared.legacyBaseUrl;
+        const runtimeSettings = getRuntimeSettings();
+        if (runtimeSettings.apiPresetRotationEnabled === true) {
+            apiLease = await apiPresetRotator.acquire({
+                apiPresets: runtimeSettings.apiPresets,
+                fallbackConfig: requestConfig,
+                signal: controller.signal,
+            });
+            effectiveApiKey = apiLease.apiKey;
+            if (apiLease.apiBaseUrl !== String(requestConfig.apiBaseUrl || '').trim()) {
+                effectiveLegacyBaseUrl = apiLease.apiBaseUrl;
+                effectiveApiUrl = requestConfig.sendMode === 'backend'
+                    ? resolveNovelAIBackendImageApi(apiLease.apiBaseUrl, prepared.transport, globalThis.location?.href)
+                    : resolveNovelAIImageApi(apiLease.apiBaseUrl, prepared.transport);
+            }
+        }
         let payload = prepared.payload;
         if (Array.isArray(prepared.preciseReferences) && prepared.preciseReferences.length > 0) {
             const loadedRefs = await Promise.all(prepared.preciseReferences.map(async (ref) => ({
@@ -2036,8 +2064,8 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
                 await assertDrawingRuntimeHost(controller.signal);
                 const response = await generateV5ViaBackend({
                     attempt,
-                    url: prepared.apiUrl,
-                    apiKey: requestConfig.apiKey,
+                    url: effectiveApiUrl,
+                    apiKey: effectiveApiKey,
                     insecure: requestConfig.insecureTLS,
                     payload,
                     signal: controller.signal,
@@ -2053,9 +2081,9 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
             }
             const base64 = await generateViaBackend({
                 attempt,
-                url: prepared.apiUrl,
-                legacyBaseUrl: prepared.legacyBaseUrl,
-                apiKey: requestConfig.apiKey,
+                url: effectiveApiUrl,
+                legacyBaseUrl: effectiveLegacyBaseUrl,
+                apiKey: effectiveApiKey,
                 insecure: requestConfig.insecureTLS,
                 payload,
                 signal: controller.signal,
@@ -2076,11 +2104,11 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
             body.append('request', new Blob([JSON.stringify(multipart.payload)], { type: 'application/json' }), 'blob');
         }
         attempt.submit(controller.signal);
-        const response = await fetch(prepared.apiUrl, {
+        const response = await fetch(effectiveApiUrl, {
             method: 'POST',
             redirect: 'error',
             headers: {
-                'Authorization': `Bearer ${requestConfig.apiKey}`,
+                'Authorization': `Bearer ${effectiveApiKey}`,
                 ...(!prepared.isV5 ? { 'Content-Type': 'application/json' } : {}),
             },
             signal: controller.signal,
@@ -2132,6 +2160,7 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
         }
         throw cause;
     } finally {
+        if (apiLease) apiLease.release();
         clearTimeout(timeoutId);
         signal?.removeEventListener('abort', forwardAbort);
     }
@@ -2716,6 +2745,14 @@ async function handleDelegatedClick(e) {
             container.querySelector('.xb-nd-menu-wrap')?.classList.remove('open');
             observeBackgroundTask(toggleEditPanel(container, true), { source: import.meta.url, operation: 'handleDelegatedClick' });
             break;
+        case 'reroll-comic-page':
+            container.querySelector('.xb-nd-menu-wrap')?.classList.remove('open');
+            await rerollComicPageCard(container);
+            break;
+        case 'export-floor-mobi':
+            container.querySelector('.xb-nd-menu-wrap')?.classList.remove('open');
+            await exportFloorMobiFromCard(container);
+            break;
         case 'save-tags':
             await saveEditedTags(container);
             break;
@@ -2759,10 +2796,22 @@ async function handleDelegatedClick(e) {
     }
 }
 
+function handleDelegatedDblClick(e) {
+    const img = e.target?.closest?.('.xb-nd-img-wrap > img');
+    if (!img) return;
+    if (e.target.closest('button, .xb-nd-nav-pill, .xb-nd-menu-wrap, .xb-nd-edit')) return;
+    const container = img.closest('.xb-nd-img');
+    if (!container || container.classList.contains('busy')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    observeBackgroundTask(refreshSingleImage(container), { source: import.meta.url, operation: 'handleDelegatedDblClick' });
+}
+
 let imageDelegationDispose = null;
 function setupEventDelegation() {
     imageDelegationDispose ??= bindImageCardEvents([
         ['click', handleDelegatedClickEvent, { capture: true }],
+        ['dblclick', handleDelegatedDblClick, { capture: true }],
         ['touchstart', handleTouchStart, { passive: true }],
         ['touchmove', handleTouchMove, { passive: false }],
         ['touchend', handleTouchEnd, { passive: true }],
@@ -2842,6 +2891,8 @@ async function toggleEditPanel(container, show) {
 
         scrollWrap.replaceChildren();
         appendTagEditGroup(scrollWrap, { label: '场景', value: currentTags, type: 'scene' });
+        const currentNegative = preview?.providerMetadata?.novelBody?.negativePrompt ?? preview?.negativePrompt ?? '';
+        appendTagEditGroup(scrollWrap, { label: '整页负向', value: currentNegative, type: 'negative' });
         for (const group of getCharacterTagEditGroups(preview?.characterPrompts)) appendTagEditGroup(scrollWrap, group);
         if (btnsPanel) {
             btnsPanel.style.opacity = '0.3';
@@ -2888,6 +2939,97 @@ async function saveEditedTags(container) {
 async function refreshSingleImage(container) {
     try { await withDrawActionFeedback(container, () => redrawImageCard("novelai", container)); }
     catch (error) { console.error(DRAW_SLOT_COPY.redrawFailed, error); drawNotify.error(error.message); }
+}
+
+async function exportFloorMobiFromCard(container) {
+    const messageId = parseInt(container.dataset.mesid);
+    const root = container.closest('.mes_text') || document.querySelector(`.mes[mesid="${messageId}"] .mes_text`);
+    const imgs = [...(root?.querySelectorAll('.xb-nd-img-wrap > img') || [])]
+        .map(el => el.getAttribute('src') || el.src || '')
+        .filter(Boolean);
+    if (!imgs.length) {
+        drawNotify.info('本楼层暂无可导出的漫画图片');
+        return;
+    }
+    try {
+        drawNotify.info(`正在打包本楼层 ${imgs.length} 页漫画为 MOBI...`, undefined, { timeOut: 2500 });
+        const imageBytes = await Promise.all(imgs.map(imageSrcToUint8Array));
+        const charName = getChatCharacterName() || 'comic';
+        const title = `${charName}-F${Number.isFinite(messageId) ? messageId : 0}`;
+        const mobi = buildFloorMobi(imageBytes, title);
+        triggerMobiDownload(mobi, `${title}.mobi`);
+        drawNotify.success(`已导出 ${imgs.length} 页漫画 MOBI`, undefined, { timeOut: 3000 });
+    } catch (error) {
+        console.error('[NovelDraw] 导出 MOBI 失败:', error);
+        drawNotify.error(error?.message || '导出 MOBI 失败');
+    }
+}
+
+async function rerollComicPageCard(container) {
+    const messageId = parseInt(container.dataset.mesid);
+    const slotId = container.dataset.slotId;
+    const ctx = getContext();
+    const message = ctx.chat?.[messageId];
+    if (!message || !slotId) {
+        drawNotify.error('未找到目标消息楼层');
+        return;
+    }
+    const genFn = globalThis.TavernHelper?.generate;
+    if (typeof genFn !== 'function') {
+        drawNotify.error('AI 重 Roll 需要酒馆助手 generate 接口，请确认已启用酒馆助手');
+        return;
+    }
+    const requirement = window.prompt('请输入对本页的分镜/画面修改要求（留空则按连续性自动优化）：', '');
+    if (requirement === null) return;
+    try {
+        const root = container.closest('.mes_text') || document.querySelector(`.mes[mesid="${messageId}"] .mes_text`);
+        const slotCards = [...(root?.querySelectorAll('.xb-nd-img[data-slot-id]') || [])];
+        const pageIndex = Math.max(0, slotCards.findIndex(el => el.dataset.slotId === slotId));
+        const pageNo = pageIndex + 1;
+        const blocks = findComicPageBlocks(message.mes || '');
+        const page = blocks.length >= pageNo ? parsePageBlocks(message.mes || '', pageNo) : null;
+        const preview = await getDisplayPreviewForSlot(slotId);
+        const request = page?.ok
+            ? buildPageRerollRequest(pageNo, message.mes || '', page.planningInner, page.imageInner, requirement)
+            : {
+                mode: 'new',
+                reference: `<page_reference page="${pageNo}">\n<image>\n@page\n${preview?.tags || container.dataset.tags || ''}\n</image>\n</page_reference>`,
+                userPrompt: `请按分段漫画协议重写第 ${pageNo} 页，只输出一组 <comic_plan> 和一组 <image>。\n用户要求：${requirement || '保持剧情与人物连续，优化构图和提示词。'}`,
+            };
+        drawNotify.info(`正在 AI 重 Roll 第 ${pageNo} 页...`, undefined, { timeOut: 3000 });
+        const rawResp = await genFn({
+            user_input: request.userPrompt,
+            should_silence: true,
+            max_chat_history: 0,
+            overrides: { chat_history: { with_depth_entries: true, prompts: [{ role: 'system', content: request.reference }] } },
+        });
+        const respText = typeof rawResp === 'string' ? rawResp : (rawResp?.text || rawResp?.content || String(rawResp || ''));
+        const parsed = parseRerollResponse(respText, request.mode);
+        if (!parsed.ok) throw new Error(parsed.error);
+        if (blocks.length >= pageNo) {
+            message.mes = updatePageBlocks(message.mes || '', pageNo, parsed.planning, parsed.image);
+            syncMesToSwipe(message);
+        }
+        const preset = getActiveParamsPreset();
+        const compiledPos = joinNovelScene(preset?.positivePrefix, parsed.novelAI.scene, preset?.positiveSuffix);
+        if (preview?.imgId) {
+            await updatePreviewRecord(preview.imgId, {
+                tags: parsed.novelAI.scene,
+                positive: compiledPos,
+                negativePrompt: parsed.novelAI.negativePrompt || preset?.negativePrefix || '',
+                characterPrompts: parsed.novelAI.characterPrompts || [],
+                providerMetadata: {
+                    ...preview.providerMetadata,
+                    novelBody: parsed.novelAI,
+                },
+            });
+        }
+        drawNotify.success(`第 ${pageNo} 页分镜已重 Roll，正在重新出图...`, undefined, { timeOut: 2500 });
+        await refreshSingleImage(container);
+    } catch (error) {
+        console.error('[NovelDraw] AI 重 Roll 失败:', error);
+        drawNotify.error(error?.message || 'AI 重 Roll 失败');
+    }
 }
 
 async function saveSingleImage(container) {
@@ -3810,6 +3952,7 @@ async function sendInitData() {
             requestDelay: settings.requestDelay,
             apiPresets: settings.apiPresets || [],
             activeApiPresetId: settings.activeApiPresetId || null,
+            apiPresetRotationEnabled: settings.apiPresetRotationEnabled === true,
             cacheDays: getSharedDrawSettings().cacheDays,
             imageTitleMode: getSharedDrawSettings().imageTitleMode,
             autoGenerateImages: getSharedDrawSettings().autoGenerateImages !== false,
@@ -4516,6 +4659,116 @@ async function handleFrameMessage(event) {
             break;
         }
 
+        case 'SYNC_PRESET_STYLES': {
+            try {
+                let activePreset = null;
+                if (typeof globalThis.TavernHelper?.getPreset === 'function') {
+                    activePreset = await globalThis.TavernHelper.getPreset('in_use');
+                }
+                if (!activePreset) {
+                    activePreset = getContext()?.chatCompletionSettings || null;
+                }
+                const styles = extractStylesFromPreset(activePreset);
+                if (!styles.length) {
+                    postStatus('error', '当前酒馆预设中未找到“画风-”或“画师串-”条目', 'params');
+                    break;
+                }
+                const base = getActiveParamsPreset() || DEFAULT_PARAMS_PRESET;
+                let added = 0;
+                let updated = 0;
+                let lastId = getSettings().selectedParamsPresetId;
+                const ok = await updateSettingsPersistent((settings) => {
+                    for (const style of styles) {
+                        const existing = settings.paramsPresets.find(p => p.name === style.name);
+                        if (existing) {
+                            existing.positivePrefix = style.positivePrefix;
+                            existing.negativePrefix = style.negativePrefix;
+                            lastId = existing.id;
+                            updated++;
+                        } else {
+                            const copy = cloneSettingsObject(base);
+                            copy.id = generateSlotId();
+                            copy.name = style.name;
+                            copy.positivePrefix = style.positivePrefix;
+                            copy.negativePrefix = style.negativePrefix;
+                            copy.params = {
+                                ...copy.params,
+                                v5QualityPresetId: 'none',
+                                v5UcPresetId: 'none',
+                                qualityToggle: false,
+                            };
+                            settings.paramsPresets.push(copy);
+                            lastId = copy.id;
+                            added++;
+                        }
+                    }
+                    if (lastId) settings.selectedParamsPresetId = lastId;
+                }, `已同步预设画风：新增 ${added} 套，更新 ${updated} 套`, { target: 'params' });
+                if (ok) {
+                    observeBackgroundTask(sendInitData(), { source: import.meta.url, operation: 'handleFrameMessage' });
+                    try {
+                        const { refreshPresetSelect } = await import('./floating-panel.js');
+                        refreshPresetSelect?.();
+                    } catch (caughtError) { console.warn({ source: import.meta.url, operation: 'handleFrameMessage' }, caughtError); }
+                }
+            } catch (error) {
+                postStatus('error', `读取预设画风失败：${error?.message || '未知错误'}`, 'params');
+            }
+            break;
+        }
+
+        case 'IMPORT_MANGA_STYLES': {
+            try {
+                const styles = parseMangaStyleImportJson(data.payload);
+                if (!styles.length) {
+                    postStatus('error', '画风文件中没有有效条目', 'params');
+                    break;
+                }
+                const base = getActiveParamsPreset() || DEFAULT_PARAMS_PRESET;
+                let added = 0;
+                let updated = 0;
+                let lastId = getSettings().selectedParamsPresetId;
+                const ok = await updateSettingsPersistent((settings) => {
+                    for (const style of styles) {
+                        const existing = settings.paramsPresets.find(p => p.name === style.name);
+                        if (existing) {
+                            existing.positivePrefix = style.positivePrefix;
+                            existing.negativePrefix = style.negativePrefix;
+                            lastId = existing.id;
+                            updated++;
+                        } else {
+                            const copy = cloneSettingsObject(base);
+                            copy.id = generateSlotId();
+                            copy.name = style.name;
+                            copy.positivePrefix = style.positivePrefix;
+                            copy.negativePrefix = style.negativePrefix;
+                            copy.params = {
+                                ...copy.params,
+                                ...(style.params || {}),
+                                v5QualityPresetId: 'none',
+                                v5UcPresetId: 'none',
+                                qualityToggle: false,
+                            };
+                            settings.paramsPresets.push(copy);
+                            lastId = copy.id;
+                            added++;
+                        }
+                    }
+                    if (lastId) settings.selectedParamsPresetId = lastId;
+                }, `已导入画风：新增 ${added} 套，更新 ${updated} 套`, { target: 'params' });
+                if (ok) {
+                    observeBackgroundTask(sendInitData(), { source: import.meta.url, operation: 'handleFrameMessage' });
+                    try {
+                        const { refreshPresetSelect } = await import('./floating-panel.js');
+                        refreshPresetSelect?.();
+                    } catch (caughtError) { console.warn({ source: import.meta.url, operation: 'handleFrameMessage' }, caughtError); }
+                }
+            } catch (error) {
+                postStatus('error', `导入画风失败：${error?.message || '格式无效'}`, 'params');
+            }
+            break;
+        }
+
         case 'DEL_PARAMS_PRESET': {
             // 删页面里正在看的那个：页面切换下拉框时不会通知宿主，宿主记的选中项可能还是旧的。
             const presetId = String(data.presetId || getSettings().selectedParamsPresetId || '');
@@ -5033,6 +5286,15 @@ async function handleFrameMessage(event) {
             await updateSharedSettingsPersistent((settings) => {
                 settings.autoGenerateImages = nextAuto;
             }, nextAuto ? '已开启自动排队' : '已关闭自动排队，需逐张手动生成');
+            observeBackgroundTask(sendInitData(), { source: import.meta.url, operation: 'handleFrameMessage' });
+            break;
+        }
+
+        case 'SAVE_API_PRESET_ROTATION': {
+            const nextRotation = data.enabled === true;
+            await updateSettingsPersistent((settings) => {
+                settings.apiPresetRotationEnabled = nextRotation;
+            }, nextRotation ? '已开启多 API 预设轮询' : '已关闭多 API 预设轮询');
             observeBackgroundTask(sendInitData(), { source: import.meta.url, operation: 'handleFrameMessage' });
             break;
         }

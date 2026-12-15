@@ -349,6 +349,8 @@ export function buildImageHtml({ slotId, imgId, url, tags, title = '', positive,
             <button data-action="open-gallery" title="放大">⤢</button>
             <button data-action="refresh-image" title="重新生成">${drawIconHtml('rotate')}</button>
             <button data-action="edit-tags" title="编辑TAG">${drawIconHtml('pen')}</button>
+            <button data-action="reroll-comic-page" title="AI重Roll本页分镜">🎲</button>
+            <button data-action="export-floor-mobi" title="导出本楼MOBI">📖</button>
             <button data-action="delete-image" title="删除">${drawIconHtml('xmark')}</button>
         </div>
     </div>`;

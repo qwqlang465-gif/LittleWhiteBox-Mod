@@ -140,6 +140,7 @@ let state = {
     ...normalizeNovelApiConfig(),
     apiPresets: [],
     activeApiPresetId: null,
+    apiPresetRotationEnabled: false,
     cacheDays: DEFAULTS.cacheDays,
     cacheStats: { count: 0, sizeMB: '0' },
     imageTitleMode: 'none',
@@ -3722,6 +3723,7 @@ function applyStateToUI() {
         $('nd_continuity_enabled').checked = state.continuityEnabled !== false;
         continuityMemoryPanel?.setScanLimits({ maxFloors: state.continuityMaxFloors, maxEntries: state.continuityMaxEntries });
         $('nd_auto_generate_images').checked = state.autoGenerateImages !== false;
+        if ($('nd_api_preset_rotation')) $('nd_api_preset_rotation').checked = state.apiPresetRotationEnabled === true;
         renderFilterRules(state.messageFilterRules);
     } catch (e) {
         console.error('[ND-UI] applyStateToUI 部分失败:', e);
@@ -5802,6 +5804,22 @@ function initializePage() {
     $('nd_params_cloud').addEventListener('click', () => {
         postToParent({ type: 'OPEN_CLOUD_PRESETS' });
     });
+
+    $('nd_params_sync_preset')?.addEventListener('click', () => {
+        postToParent({ type: 'SYNC_PRESET_STYLES' });
+    });
+
+    $('nd_params_import_styles')?.addEventListener('change', observeAsyncCallback(async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        try {
+            const text = await file.text();
+            postToParent({ type: 'IMPORT_MANGA_STYLES', payload: text });
+        } catch (err) {
+            updateStatus($('nd_params_status'), 'error', `读取画风文件失败：${err?.message || '未知错误'}`);
+        }
+    }));
     
     // ═══════════════════════════════════════════════════════════════════════
     // 角色标签
@@ -5946,6 +5964,11 @@ function initializePage() {
     $('nd_auto_generate_images').addEventListener('change', () => {
         state.autoGenerateImages = $('nd_auto_generate_images').checked;
         postToParent({ type: 'SAVE_AUTO_GENERATE_IMAGES', autoGenerateImages: state.autoGenerateImages });
+    });
+
+    $('nd_api_preset_rotation')?.addEventListener('change', () => {
+        state.apiPresetRotationEnabled = $('nd_api_preset_rotation').checked;
+        postToParent({ type: 'SAVE_API_PRESET_ROTATION', enabled: state.apiPresetRotationEnabled });
     });
 
     // clear all characters

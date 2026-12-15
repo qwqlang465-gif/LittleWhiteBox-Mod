@@ -1131,6 +1131,16 @@ button.nd-vibe-badge:disabled { cursor: default; }
                         </div>
                         <p class="form-hint" style="margin-left:44px;margin-top:4px;">关闭后 TAG 仍照常生成，每张图需手动点「生成」才扣点数，不合适的画面可跳过；与「后台任务」互斥，关闭时后台任务自动让路</p>
                     </div>
+                    <div class="form-group">
+                        <div class="auto-learn-toggle-row">
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="nd_api_preset_rotation">
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <span>多 API 预设轮询</span>
+                        </div>
+                        <p class="form-hint" style="margin-left:44px;margin-top:4px;">开启后，漫画连页或连续出图将自动在上方已保存且含有效 Key 的多个 API 预设间轮询调度。</p>
+                    </div>
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label">超时时间 (秒)</label>
@@ -1166,6 +1176,8 @@ button.nd-vibe-badge:disabled { cursor: default; }
                         </div>
                         <div class="btn-group">
                             <button id="nd_params_add" class="btn" title="以当前选中的预设为底新建一个"><i class="fa-solid fa-plus"></i> 新建</button>
+                            <button id="nd_params_sync_preset" class="btn" title="从当前酒馆预设读取 画风-* / 画师串-* 条目"><i class="fa-solid fa-palette"></i> 读取预设画风</button>
+                            <label class="btn" title="导入漫画台画风 JSON 文件" style="cursor:pointer;"><i class="fa-solid fa-file-import"></i> 导入画风<input type="file" id="nd_params_import_styles" accept=".json" style="display:none;"></label>
                             <button id="nd_params_cloud" class="btn" title="云端预设" style="color:var(--warning);"><i class="fa-solid fa-cloud-arrow-down"></i> 云端预设</button>
                             <button id="nd_params_save" class="btn btn-primary" title="保存当前预设"><i class="fa-solid fa-floppy-disk"></i> 保存</button>
                         </div>

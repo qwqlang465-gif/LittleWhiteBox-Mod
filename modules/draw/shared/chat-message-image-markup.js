@@ -15,17 +15,22 @@ const JSON_START = raw`[\[【［]${PAD}(?<protocol>${JSON_NAME})${PAD}[\]】］]
 const JSON_END = raw`[\[【［]${PAD}[/／]${PAD}\k<protocol>${PAD}[\]】］]`;
 const COMIC_START = raw`[\[【［]${PAD}(?<comicProtocol>${COMIC_NAME})${PAD}[\]】］]`;
 const COMIC_END = raw`[\[【［]${PAD}[/／]${PAD}\k<comicProtocol>${PAD}[\]】］]`;
+const XML_IMAGE_START = raw`<image(?:\s[^>]*)?>`;
+const XML_IMAGE_END = raw`</image\s*>`;
 const NOT_NEXT = raw`(?![\[【［]${PAD}${JSON_NAME}${PAD}[\]】］])`;
 const NOT_DRAW = raw`(?![\[【［]${PAD}(?:${COMIC_NAME}${PAD}[\]】］]|(?:${DRAW_NAMES}|image)\s*[:：\]】]))`;
+const NOT_XML_IMAGE = raw`(?!<image(?:\s[^>]*)?>)`;
 // Compact ASCII [image:id] is reserved for saved image slots.
 const TAG_PATTERN = new RegExp([
     raw`\[\s*(?:(?:${DRAW_NAMES})\s*[:：]\s*|image\s*(?:：\s*|:(?![a-z0-9_-]+\])\s*))(?<plain>[^\[\]【】]+)\]`,
     raw`【\s*(?:${DRAW_NAMES}|image)\s*[:：]\s*(?<wide>[^\[\]【】]+)】`,
     raw`\[(?<paired>${DRAW_NAMES})\](?<inner>[^\[\]【】]+)\[\/\k<paired>\]`,
     raw`${JSON_START}(?<body>(?:${NOT_NEXT}[^\r\n])*?|${PAD}\{(?:${NOT_NEXT}[\s\S])*?)${JSON_END}`,
-    raw`${COMIC_START}(?<comic>(?:${NOT_NEXT}${NOT_DRAW}[\s\S])*?)${COMIC_END}`,
+    raw`${COMIC_START}(?<comic>(?:${NOT_NEXT}${NOT_DRAW}${NOT_XML_IMAGE}[\s\S])*?)${COMIC_END}`,
+    raw`${XML_IMAGE_START}(?<xmlImage>(?:${NOT_NEXT}${NOT_DRAW}${NOT_XML_IMAGE}[\s\S])*?)${XML_IMAGE_END}`,
 ].join('|'), 'gi');
 const JSON_MARKER = new RegExp(raw`^${JSON_START}(?<body>[\s\S]*?)${JSON_END}$`, 'i');
+const COMIC_OR_XML_MARKER = new RegExp(raw`^(?:${COMIC_START}[\s\S]*?${COMIC_END}|${XML_IMAGE_START}[\s\S]*?${XML_IMAGE_END})$`, 'i');
 const OPAQUE_TAGS = new Set(['code', 'pre', 'script', 'style', 'textarea']);
 
 const BODY_IMAGE_ACTIONS = ['generate', 'img2img', 'infill', 'enhance', 'upscale', 'augment-image'];
@@ -136,11 +141,185 @@ function readBodyJson(input) {
     }
 }
 
-const TRANSPARENT_INLINE = new Set(['q', 'game']);
+const TRANSPARENT_INLINE = new Set([
+    'q', 'game', 'em', 'strong', 'i', 'b', 'span', 'del', 's', 'u', 'mark', 'small', 'sub', 'sup', 'ins', 'a',
+]);
 function blockContainer(element) {
     let cur = element;
     while (cur && TRANSPARENT_INLINE.has(cur.localName)) cur = cur.parentElement;
     return cur;
+}
+
+// MangaTai 1.3.1 legacy <comic_plan> 角色母表 variable dictionary (@C1 / @C1_outfit).
+export function extractComicCharacterDictionary(rawText) {
+    const plan = String(rawText || '').match(/<comic_plan\b[^>]*>([\s\S]*?)<\/comic_plan>/i);
+    if (!plan) return null;
+    const lines = plan[1].split(/\r?\n/);
+    const dict = {};
+    let rootIndent = -1;
+    let cid = null;
+    for (const line of lines) {
+        const heading = /^([ \t]*)-?[ \t]*角色母表[ \t]*[:：][ \t]*$/.exec(line);
+        if (rootIndent < 0) {
+            if (heading) rootIndent = heading[1].length;
+            continue;
+        }
+        if (!line.trim()) continue;
+        const indent = /^[ \t]*/.exec(line)[0].length;
+        if (indent <= rootIndent) break;
+        const entry = /^[ \t]*-[ \t]*(C\d+)[ \t]*[:：][ \t]*$/i.exec(line);
+        if (entry) {
+            cid = entry[1].toUpperCase();
+            dict[cid] = { identity: '', outfit: '' };
+            continue;
+        }
+        if (!cid) continue;
+        const identity = /^[ \t]*-[ \t]*固定身份词[ \t]*[:：][ \t]*([^\r\n]*)$/.exec(line);
+        const outfit = /^[ \t]*-[ \t]*初始服装词(?:[（(][^）)]*[）)])?[ \t]*[:：][ \t]*([^\r\n]*)$/.exec(line);
+        if (identity) dict[cid].identity = identity[1].trim();
+        if (outfit) dict[cid].outfit = outfit[1].trim();
+    }
+    return rootIndent < 0 ? null : dict;
+}
+
+export function applyComicCharacterVariables(promptText, dict) {
+    if (!dict || !Object.keys(dict).length) return promptText;
+    const text = String(promptText || '');
+    const expandSegment = segment => {
+        const marker = /\bText[ \t]*[:：]/i.exec(segment);
+        const split = marker ? marker.index : segment.length;
+        const visual = segment.slice(0, split).replace(
+            /(^|[^A-Za-z0-9_@])(@([Cc]\d+)(?:_([A-Za-z0-9_]+))?)(?![A-Za-z0-9_])/g,
+            (match, prefix, token, cid, suffix) => {
+                const entry = dict[cid.toUpperCase()];
+                if (!entry) return match;
+                const kind = String(suffix || '').toLowerCase();
+                if (kind === '' || kind === 'id' || kind === 'identity') return prefix + (entry.identity || token);
+                if (kind === 'outfit' || kind === 'costume') return prefix + (entry.outfit || token);
+                return match;
+            },
+        );
+        return visual + segment.slice(split);
+    };
+    let result = '', start = 0, escaped = false;
+    for (let i = 0; i < text.length; i++) {
+        if (escaped) { escaped = false; continue; }
+        if (text[i] === '\\') { escaped = true; continue; }
+        if (text[i] === '|') { result += expandSegment(text.slice(start, i)) + '|'; start = i + 1; }
+    }
+    return result + expandSegment(text.slice(start));
+}
+
+function splitMangaTaiCaption(value) {
+    const text = String(value || '').trim();
+    const marker = /\bText[ \t]*[:：]/i.exec(text);
+    return marker
+        ? { visual: text.slice(0, marker.index).trim(), text: text.slice(marker.index + marker[0].length).trim() }
+        : { visual: text, text: '' };
+}
+
+function parseMangaTaiV83Json(raw) {
+    const data = readBodyJson(raw);
+    if (!data || data.format !== 'nai5-comic' || !data.page || typeof data.page !== 'object') return null;
+    const panels = Array.isArray(data.panels) ? data.panels : [];
+    const hasTopCharacters = Object.prototype.hasOwnProperty.call(data, 'characters');
+    const hasNestedCharacters = panels.some(panel => panel && Object.prototype.hasOwnProperty.call(panel, 'characters'));
+    if (hasTopCharacters && hasNestedCharacters) {
+        throw new TypeError('不可混用顶层与画格内人物槽位');
+    }
+    const isManual = data.position_mode === 'manual';
+    if (hasNestedCharacters) {
+        if (!panels.length || (data.position_mode && data.position_mode !== 'auto' && data.position_mode !== 'manual')) {
+            throw new TypeError('无效的画格或定位模式');
+        }
+        const characters = [], pieces = [];
+        pieces.push(splitMangaTaiCaption(data.page.base));
+        pieces.push(splitMangaTaiCaption(data.page.non_character));
+        for (const panel of panels) {
+            if (!panel || !Array.isArray(panel.characters)) throw new TypeError('画格缺少 characters 数组');
+            pieces.push(splitMangaTaiCaption(panel.description));
+            pieces.push(splitMangaTaiCaption(panel.non_character));
+            for (const entry of panel.characters) {
+                const positive = typeof entry?.positive === 'string' ? entry.positive.trim() : '';
+                if (!positive) throw new TypeError('人物槽位缺少 positive');
+                const slot = { positive, negative: typeof entry.negative === 'string' ? entry.negative.trim() : '' };
+                if (isManual && entry.center) slot.center = entry.center;
+                characters.push(slot);
+            }
+        }
+        const visual = pieces.map(p => p.visual.replace(/[,，]\s*$/, '')).filter(Boolean).join(', ');
+        const texts = pieces.map(p => p.text).filter(Boolean);
+        if (!visual && !characters.length) throw new TypeError('图片协议缺少 page.base 或画格描述');
+        return {
+            positive: visual + (texts.length ? '\nText: ' + texts.join('\n\n') : ''),
+            negative: typeof data.page.negative === 'string' ? data.page.negative.trim() : '',
+            characters,
+        };
+    }
+    if (!Array.isArray(data.characters)) throw new TypeError('图片协议缺少画格内或顶层 characters 数组');
+    const panelBits = panels.map(p => String(p?.description || p?.content || '').trim()).filter(Boolean);
+    const nonCharacter = String(data.page.non_character || '').trim();
+    const flatBase = [String(data.page.base || data.page.description || '').trim(), ...panelBits, ...(nonCharacter ? [nonCharacter] : [])]
+        .filter(Boolean).join(', ');
+    if (!flatBase) throw new TypeError('图片协议缺少 page.base 或画格描述');
+    const flatCharacters = data.characters.map(entry => {
+        if (!entry || typeof entry !== 'object') return null;
+        const positive = String(entry.positive || '').trim();
+        if (!positive) return null;
+        return {
+            positive,
+            negative: String(entry.negative || '').trim(),
+            ...(isManual && entry.center ? { center: entry.center } : {}),
+        };
+    }).filter(Boolean);
+    return {
+        positive: flatBase,
+        negative: typeof data.page.negative === 'string' ? data.page.negative.trim() : '',
+        characters: flatCharacters,
+    };
+}
+
+function parseMangaTaiPipeProtocol(raw) {
+    const text = String(raw || '').trim();
+    if (!text) throw new TypeError('图片块内容为空');
+    const parts = [];
+    let current = '', escaped = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (escaped) { current += ch; escaped = false; continue; }
+        if (ch === '\\') { escaped = true; continue; }
+        if (ch === '|') { parts.push(current.trim()); current = ''; continue; }
+        current += ch;
+    }
+    parts.push(current.trim());
+    const segments = parts.filter(Boolean).map(segment => {
+        let body = segment.replace(/^[ \t]*@text[ \t]*:[ \t]*[^\r\n]*$/gim, '').trim();
+        body = body.replace(/^[ \t]*(?:Panel\s+\d+|角色|说话人)[ \t]*[:：][ \t]*/gim, '').trim();
+        return body;
+    }).filter(Boolean);
+    if (!segments.length) throw new TypeError('缺少页面级提示词');
+    return {
+        positive: segments[0],
+        negative: '',
+        characters: segments.slice(1).map(prompt => ({ positive: prompt, negative: '' })),
+    };
+}
+
+function parseXmlImageBody(raw, sourceText) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) throw new TypeError('图片块内容为空');
+    if (trimmed.length > 24000) throw new RangeError('漫画绘图指令过长，最多 24000 字符');
+    const dict = extractComicCharacterDictionary(sourceText);
+    const expanded = dict ? applyComicCharacterVariables(trimmed, dict) : trimmed;
+    if (/^\s*@(?:page|position|panel)\b/i.test(expanded)) {
+        return parseComicBody(expanded);
+    }
+    if (/^\s*\{/.test(expanded)) {
+        const v83 = parseMangaTaiV83Json(expanded);
+        if (v83) return v83;
+        return readBodyJson(expanded);
+    }
+    return parseMangaTaiPipeProtocol(expanded);
 }
 
 function joinVisualLines(text) {
@@ -262,7 +441,7 @@ function parseComicBody(raw) {
         }
         const marker = trimmed.match(/^@([a-z_]+)[:：]?(?:\s+(.*))?$/i);
         if (!marker) {
-            if (/^@\S*/.test(trimmed)) throw new TypeError('未知漫画标记：' + trimmed.split(/\s+/)[0]);
+            if (/^@[a-z][a-z0-9_]*(?:[:：]|\s|$)/i.test(trimmed)) throw new TypeError('未知漫画标记：' + trimmed.split(/\s+/)[0]);
             buffer += line; continue;
         }
         const name = marker[1].toLowerCase();
@@ -404,6 +583,9 @@ export function parseChatImageTags(value, filterRules = []) {
         const html = /^<\/?([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(rest);
         if (html) {
             let next = offset + html[0].length;
+            if (html[1].toLowerCase() === 'image') {
+                offset = next; continue;
+            }
             if (OPAQUE_TAGS.has(html[1].toLowerCase()) && !html[0].startsWith('</')) {
                 const end = new RegExp('</' + html[1] + '\\s*>', 'i').exec(source.slice(next));
                 next = end ? next + end.index + end[0].length : source.length;
@@ -418,13 +600,16 @@ export function parseChatImageTags(value, filterRules = []) {
         return escapes % 2 === 0 && !excluded.some(([start, end]) => match.index >= start && match.index < end);
     }).map(match => {
         const location = { marker: match[0], start: match.index, end: match.index + match[0].length };
-        if (match.groups.body === undefined && match.groups.comic === undefined) {
+        if (match.groups.body === undefined && match.groups.comic === undefined && match.groups.xmlImage === undefined) {
             return { ...location, tags: normalizeChatMessageImageTags(match.groups.plain ?? match.groups.wide ?? match.groups.inner) };
         }
         try {
-            const { body, comic } = match.groups;
-            const novelAI = normalizeNovelBodyObject(comic === undefined ? readBodyJson(body) : parseComicBody(comic));
-            return { ...location, tags: novelAI.scene, novelAI };
+            const { body, comic, xmlImage } = match.groups;
+            const parsed = xmlImage !== undefined
+                ? parseXmlImageBody(xmlImage, source)
+                : (comic === undefined ? readBodyJson(body) : (/^\s*\{/.test(comic) ? (parseMangaTaiV83Json(comic) ?? readBodyJson(comic)) : parseComicBody(comic)));
+            const novelAI = normalizeNovelBodyObject(parsed);
+            return { ...location, tags: novelAI.scene, novelAI, ...(xmlImage !== undefined || comic !== undefined ? { comic: true } : {}) };
         } catch (error) {
             return { ...location, tags: '', error: error.message };
         }
@@ -445,7 +630,7 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
             const end = match.index + match[0].length;
             const last = parts.findLast(part => part.offset < end);
             // Only multiline plain tags may span nodes; keep inline formatting boundaries intact.
-            if (start !== last && match.groups.body === undefined && match.groups.comic === undefined && !/[\r\n]/.test(match[0])) continue;
+            if (start !== last && match.groups.body === undefined && match.groups.comic === undefined && match.groups.xmlImage === undefined && !/[\r\n]/.test(match[0])) continue;
             visible.push({ node: start.node, offset: match.index - start.offset, marker: match[0],
                 ...(start !== last && { endNode: last.node, endOffset: end - last.offset }) });
         }
@@ -487,21 +672,73 @@ export function findRenderedChatImageTags(root, candidates, renderedTags = new M
     }
     flush();
     const matched = [], unmatched = [];
+    const matchedRawStarts = new Set();
     const rawGroups = group(candidates), shownGroups = group(visible);
+    const remainingShown = [];
     for (const [marker, shown] of shownGroups) {
         const raw = rawGroups.get(marker) || [];
         // A display regex can hide/duplicate occurrences: do not guess which raw
         // occurrence belongs to the remaining visible tag.
         const ambiguous = raw.length > 1 && raw.some(item => item.marker !== raw[0].marker)
             && shown.some((item, i) => item.marker !== raw[i]?.marker);
-        if (raw.length !== shown.length || ambiguous) { unmatched.push(...shown); continue; }
-        shown.forEach((item, index) => matched.push({ ...item, candidate: raw[index] }));
+        if (raw.length !== shown.length || ambiguous) { remainingShown.push(...shown); continue; }
+        shown.forEach((item, index) => {
+            matchedRawStarts.add(raw[index].start);
+            matched.push({ ...item, candidate: raw[index] });
+        });
+    }
+    // Second pass for comic / <image> blocks whose underscores/asterisks/quotes
+    // were consumed by Showdown Markdown emphasis (e.g. black_hair, blue_eyes -> <em>).
+    if (remainingShown.length) {
+        const remainingRaw = candidates.filter(c => !matchedRawStarts.has(c.start) && COMIC_OR_XML_MARKER.test(c.marker));
+        const comicShown = [];
+        for (const item of remainingShown) {
+            if (COMIC_OR_XML_MARKER.test(item.marker)) comicShown.push(item);
+            else unmatched.push(item);
+        }
+        if (comicShown.length && remainingRaw.length) {
+            const rawLoose = groupLoose(remainingRaw), shownLoose = groupLoose(comicShown);
+            for (const [key, shown] of shownLoose) {
+                const raw = rawLoose.get(key) || [];
+                if (raw.length !== shown.length) { unmatched.push(...shown); continue; }
+                shown.forEach((item, index) => {
+                    matchedRawStarts.add(raw[index].start);
+                    matched.push({ ...item, candidate: raw[index] });
+                });
+            }
+        } else {
+            unmatched.push(...comicShown);
+        }
     }
     // Entries above contain the candidate as well; retain text traversal order.
     matched.sort((a, b) => visible.findIndex(item => item.node === a.node && item.offset === a.offset)
         - visible.findIndex(item => item.node === b.node && item.offset === b.offset));
     const allowed = new Set(allowedCandidates.map(tag => tag.start));
     return { matched: matched.filter(item => allowed.has(item.candidate.start)), unmatched };
+}
+
+function normalizeMarkdownDisplayKey(marker) {
+    return String(marker || '')
+        .replace(/[\u200B\uFEFF]/g, '')
+        .replace(/[\\_*~`]/g, '')
+        .replace(/[“”„‟]/g, '"')
+        .replace(/[‘’‚‛]/g, "'")
+        .replace(/…/g, '...')
+        .replace(/[—–]/g, '--')
+        .replace(/[\r\n][ \t\r\n]*/g, '\n')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+}
+
+function groupLoose(items) {
+    const groups = new Map();
+    for (const item of items) {
+        const key = normalizeMarkdownDisplayKey(item.marker);
+        const values = groups.get(key) || [];
+        values.push(item);
+        groups.set(key, values);
+    }
+    return groups;
 }
 
 function group(items) {

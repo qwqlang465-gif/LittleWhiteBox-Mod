@@ -64,32 +64,50 @@ export async function persistCardTagEdits(container, compile) {
         ? record.characterPrompts.map((character, index) => {
             const promptField = panel.querySelector(`textarea[data-type="char"][data-index="${index}"]`);
             const ucField = panel.querySelector(`textarea[data-type="uc"][data-index="${index}"]`);
-            if (!promptField && !ucField) return character;
+            const centerField = panel.querySelector(`input[data-type="center"][data-index="${index}"]`);
+            let centerPatch = {};
+            if (centerField) {
+                const rawCenter = centerField.value.trim();
+                if (rawCenter) {
+                    const pair = rawCenter.split(/[,，\s]+/).map(Number);
+                    if (pair.length === 2 && pair.every(n => Number.isFinite(n) && n >= 0 && n <= 1)) {
+                        centerPatch = { center: { x: pair[0], y: pair[1] } };
+                    }
+                }
+            }
+            if (!promptField && !ucField && !centerField) return character;
             return {
                 ...character,
                 ...(promptField ? { prompt: promptField.value.trim() } : {}),
                 ...(ucField ? { uc: ucField.value.trim() } : {}),
+                ...centerPatch,
             };
         }) : [];
+    const negativeField = panel.querySelector('textarea[data-type="negative"]');
+    const editedNegative = negativeField ? negativeField.value.trim() : undefined;
     // 追加位（post_prompt）编辑框可选：面板里有就一起保存并交给 compile，没有就不动记录
     const postPromptField = panel.querySelector('textarea[data-type="post_prompt"]');
     const postPrompt = postPromptField ? postPromptField.value.trim() : undefined;
     const novelBody = record?.providerMetadata?.novelBody ?? record?.placement?.task?.novelAI;
+    const compiled = compile(tags, characterPrompts, record, postPrompt);
     const changes = {
         tags,
         characterPrompts,
         ...(postPromptField ? { postPrompt } : {}),
-        ...compile(tags, characterPrompts, record, postPrompt),
+        ...compiled,
+        ...(editedNegative !== undefined ? { negativePrompt: editedNegative } : {}),
         continuityChars: continuityAfterTagEdit(record, characterPrompts),
         ...(novelBody && { providerMetadata: {
             ...record?.providerMetadata,
             novelBody: {
                 ...novelBody,
                 scene: tags,
+                ...(editedNegative !== undefined ? { negativePrompt: editedNegative } : {}),
                 ...(Array.isArray(novelBody.characterPrompts) && { characterPrompts: novelBody.characterPrompts.map((slot, index) => ({
                     ...slot,
                     ...(characterPrompts[index]?.prompt !== record?.characterPrompts?.[index]?.prompt && { prompt: characterPrompts[index]?.prompt }),
                     ...(characterPrompts[index]?.uc !== record?.characterPrompts?.[index]?.uc && { uc: characterPrompts[index]?.uc }),
+                    ...(characterPrompts[index]?.center && { center: characterPrompts[index].center }),
                 })) }),
             },
         } }),

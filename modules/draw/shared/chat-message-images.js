@@ -38,9 +38,13 @@ const session = createChatImageSession({ context: getContext,
 
 function releaseProvisional(lease) {
     for (const [node, entry] of lease.nodes) {
-        if (node.parentNode) node.replaceWith(node.ownerDocument.createTextNode(entry.candidate.marker));
+        if (node.parentNode) {
+            if (entry.fallback) node.remove();
+            else node.replaceWith(node.ownerDocument.createTextNode(entry.candidate.marker));
+        }
     }
     lease.nodes.clear();
+    lease.content?.querySelector?.('.xb-nd-comic-fallback-tray')?.remove();
 }
 
 function requestRefresh(message) {
@@ -116,13 +120,30 @@ function enhance(lease) {
     if (!message || isMessageBeingEdited(lease.messageId)) return;
     for (const node of lease.nodes.keys()) if (!lease.content.contains(node)) lease.nodes.delete(node);
     const source = message.mes, swipeIndex = message.swipe_id ?? 0;
-    const { matched } = findMessageImageTags(lease.content, source, lease.nodes);
+    const allCandidates = parseChatImageTags(source);
+    const allowedCandidates = parseChatImageTags(source, getSharedMessageFilterRules());
+    const { matched } = findRenderedChatImageTags(lease.content, allCandidates, lease.nodes, allowedCandidates);
     const retained = new Set(matched.map(item => item.node));
+    const matchedStarts = new Set(matched.map(item => item.candidate.start));
+    // Fallback cards for structured comic/<image> blocks hidden by regexes or split by HTML5 <image> parsing.
+    const fallbackCandidates = allowedCandidates.filter(candidate => !matchedStarts.has(candidate.start)
+        && (candidate.comic || candidate.novelAI || candidate.error)
+        && (/^<image\b/i.test(candidate.marker) || /^[【［[]\s*(?:nai|novelai)[-_]?comic/i.test(candidate.marker)));
+    const existingFallbacks = new Map();
+    for (const [node, entry] of lease.nodes) {
+        if (entry.fallback && entry.candidate) existingFallbacks.set(entry.candidate.start, node);
+    }
+    const fallbackRetained = new Set();
+    for (const candidate of fallbackCandidates) {
+        const existing = existingFallbacks.get(candidate.start);
+        if (existing) fallbackRetained.add(existing);
+    }
     // Only a genuinely invalidated/ambiguous projection returns to source text.
     // Ordinary refreshes and state transitions keep the card and its controls.
     for (const [node, entry] of lease.nodes) {
-        if (retained.has(node)) continue;
-        node.replaceWith(node.ownerDocument.createTextNode(entry.candidate.marker));
+        if (retained.has(node) || fallbackRetained.has(node)) continue;
+        if (entry.fallback) node.remove();
+        else node.replaceWith(node.ownerDocument.createTextNode(entry.candidate.marker));
         lease.nodes.delete(node);
     }
     // Matching the formatted text is only a projection. It never grants or
@@ -139,6 +160,28 @@ function enhance(lease) {
             lease.nodes.set(card, entry);
         }
         updateTagCard(card, entry, { ctx, message, messageId: lease.messageId, source, swipeIndex, candidate }, view);
+    }
+    let tray = lease.content.querySelector('.xb-nd-comic-fallback-tray');
+    if (fallbackCandidates.length) {
+        if (!tray) {
+            tray = lease.content.ownerDocument.createElement('div');
+            tray.className = 'xb-nd-comic-fallback-tray';
+            lease.content.append(tray);
+        }
+        for (const candidate of fallbackCandidates) {
+            const view = session.view(message, lease.messageId, candidate);
+            let card = existingFallbacks.get(candidate.start);
+            let entry = card ? lease.nodes.get(card) : null;
+            if (!entry) {
+                card = createPendingCard(lease.content.ownerDocument, { slotId: '', messageId: lease.messageId, label: view.label });
+                entry = { fallback: true };
+                tray.append(card);
+                lease.nodes.set(card, entry);
+            }
+            updateTagCard(card, entry, { ctx, message, messageId: lease.messageId, source, swipeIndex, candidate }, view);
+        }
+    } else if (tray) {
+        tray.remove();
     }
 }
 

@@ -1,8 +1,8 @@
 # NovelAI 正文绘图协议
 
-## 分段漫画：`[nai-comic]`
+## 分段漫画：`[nai-comic]` 与 `<image>`
 
-每页一个块，指令单独占行，换行、引号和对白不用 JSON 转义。多格合成同一张图。
+每页一个块（兼容 `[nai-comic]...[/nai-comic]` 与漫画台原版 `<image>...</image>`，亦兼容 v8.3 JSON 与竖线分段及 `<comic_plan>` 角色母表变量），指令单独占行，换行、引号和对白不用 JSON 转义。多格合成同一张图；漫画块默认自动屏蔽 V5 内置 `no text` 与 `screentone/multiple views` 等冲突预设。
 
 ```text
 [nai-comic]

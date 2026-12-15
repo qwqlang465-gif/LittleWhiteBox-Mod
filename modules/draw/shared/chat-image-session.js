@@ -70,7 +70,7 @@ export function createChatImageSession({ context, provider, changed, report, aut
         changed(message);
         const input = { ctx, message, messageId, sourceText, swipeIndex, placementSource: own,
             tasks: own.candidates.map(candidate => ({ scene: candidate.tags, chars: [], characterPrompts: [],
-                ...candidate.novelAI, ...(candidate.novelAI && { novelBody: true }), placement: candidate })), onPlacement: () => changed(message) };
+                ...candidate.novelAI, ...(candidate.novelAI && { novelBody: true }), ...(candidate.comic && { comicMode: true }), placement: candidate })), onPlacement: () => changed(message) };
         try {
             if (!selectedProvider) throw new Error(DRAW_SLOT_COPY.unavailable);
             const operation = nativeMessage ? prepareNativeChatImages(selectedProvider, input)
@@ -157,23 +157,29 @@ export function createChatImageSession({ context, provider, changed, report, aut
         },
         async received(index, type) {
             if (!MAIN_TYPES.has(String(type || '')) && type !== 'appendFinal') return;
-            const own = observation;
-            if (!own?.receiving) return;
             const ctx = context();
-            if (!validTarget(ctx, own, index)) return;
-            const stream = ctx.streamingProcessor;
-            if (stream && stream !== own.previousStream && stream.isStopped) { this.stop(); return; }
+            const own = observation;
+            const hasObserved = Boolean(own?.receiving && validTarget(ctx, own, index));
+            let initialBody = '';
+            if (hasObserved) {
+                const stream = ctx.streamingProcessor;
+                if (stream && stream !== own.previousStream && stream.isStopped) { this.stop(); return; }
+                initialBody = restore(own) ?? own.initialBody;
+                // Consume synchronously, before storage or a duplicate event.
+                observation = null; changed();
+            } else {
+                const fallbackMsg = ctx.chat?.[index];
+                if (!fallbackMsg || fallbackMsg.is_user || fallbackMsg.is_system || index !== ctx.chat.length - 1) return;
+                observation = null; changed();
+            }
             const message = ctx.chat[index];
-            const initialBody = restore(own) ?? own.initialBody;
             const source = message.mes;
-            // Consume synchronously, before storage or a duplicate event.
-            observation = null; changed();
-            if (!source.startsWith(initialBody)) return;
+            if (!source || !source.startsWith(initialBody)) return;
             // DICE's makeFirst listener has already applied its current body.
             const candidates = parseChatImageTags(source, getSharedMessageFilterRules()).filter(tag => tag.end > initialBody.length);
             // 手动生图模式：新标签不自动接管，留在「待手动生成」状态，由用户逐张点击提交。
             if (!candidates.length || !autoGenerate()) return;
-            const automaticCandidates = provider() === 'novelai'
+            const automaticCandidates = (provider() === 'novelai' || !hasObserved)
                 ? candidates.filter(candidate => candidate.novelAI || candidate.error)
                 : candidates;
             if (automaticCandidates.length) await claim(ctx, index, automaticCandidates, true);

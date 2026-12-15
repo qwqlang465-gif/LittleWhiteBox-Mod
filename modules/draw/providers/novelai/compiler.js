@@ -388,7 +388,19 @@ export function compile(scenePlan, generationRecipe) {
             ? { vibeReferences: [] }
             : selectImageReferences(continuityChars, knownById,
                 task.bodyVibe === 'off' ? { ...recipe, vibeReferences: [] } : recipe);
-        const params = applyBodyOverrides(task, recipe);
+        const rawParams = applyBodyOverrides(task, recipe);
+        // MangaTai 1.3.1 V5 comic safety guard: prevent built-in V5 "no text" quality
+        // suffix and "screentone/halftone/multiple views/blank page" UC presets from
+        // sabotaging comic panels and speech bubbles unless explicitly opted out.
+        const params = task?.comicMode === true && rawParams.comicSafeGuard !== false
+            ? {
+                ...rawParams,
+                v5QualityPresetId: 'none',
+                v5UcPresetId: 'none',
+                qualityToggle: false,
+                ucPreset: 3,
+            }
+            : rawParams;
         const explicitSize = task.bodyParams?.width !== undefined || task.bodyParams?.height !== undefined;
         const sizing = explicitSize ? { ...recipe, overrideSize: 'default' } : recipe;
         const image = compileNovelImageRequest({
