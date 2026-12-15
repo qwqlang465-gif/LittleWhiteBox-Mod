@@ -166,11 +166,19 @@ function stripComicSlotLabel(name, arg) {
 
 function parseComicCenter(arg) {
     const clean = arg.replace(/^[([（【]+|[)\]）】]+$/g, '').trim();
-    const coords = clean.split(/[,，]/).map(v => v.trim().replace(/^[xy]\s*[:=：]\s*/i, '').trim());
+    const parts = /[,，]/.test(clean)
+        ? clean.split(/[,，]/)
+        : clean.replace(/\b([xy])\s*[:=：]\s*/gi, '$1:').split(/\s+/);
+    const coords = parts.map(v => v.trim().replace(/^[xy]\s*[:=：]\s*/i, '').trim());
     if (coords.length !== 2 || coords.some(v => !v)) {
-        throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
+        throw new TypeError('@center 坐标格式应为 x,y（0～1）');
     }
     return { x: coords[0], y: coords[1] };
+}
+
+function isComicCenterArg(arg) {
+    return /[,，]/.test(arg)
+        || /^\s*[([（【]?(?:x\s*[:=：]\s*)?(?:\d+\.?\d*|\.\d+)\s+(?:y\s*[:=：]\s*)?(?:\d+\.?\d*|\.\d+)[)\]）】]?\s*$/i.test(arg);
 }
 
 function parseComicBody(raw) {
@@ -180,8 +188,7 @@ function parseComicBody(raw) {
     let hasPage = false;
 
     function applyPosition(arg) {
-        if (slot && /[,，]/.test(arg)) {
-            if (slot.center) throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
+        if (slot && isComicCenterArg(arg)) {
             slot.center = parseComicCenter(arg);
             return;
         }
@@ -197,7 +204,6 @@ function parseComicBody(raw) {
 
     function applyCenter(arg) {
         if (!slot) throw new TypeError('@center 必须属于 @character');
-        if (slot.center) throw new TypeError('每个角色只能写一次 @center x,y（0～1）');
         slot.center = parseComicCenter(arg);
     }
 
@@ -293,9 +299,6 @@ function parseComicBody(raw) {
     if (pendingDirective) throw new TypeError(`@${pendingDirective} 缺少参数`);
     finish();
     if (!hasPage) throw new TypeError('漫画指令缺少 @page');
-    if (position === 'manual' && characters.some(c => !c.center)) {
-        throw new TypeError('@position manual 下每个角色都必须指定 @center');
-    }
     if (!visuals.length && !characters.some(({ positive }) => {
         const index = findComicTextBlock(positive);
         return (index < 0 ? positive : positive.slice(0, index)).replace(/[,，\s]/g, '');

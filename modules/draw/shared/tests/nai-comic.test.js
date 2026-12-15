@@ -65,7 +65,7 @@ test('comic: shared limits and clear syntax failures', () => {
     for (const [source, error] of [
         [many + '\n@character\nfox', /22/], ['@panel\nsky', /@page/], ['@page\nsky\n@typo', /@typo/],
         ['@page\nText: Hello', /正面|视觉/], ['@page\n@negative\nbad', /正面|视觉/],
-        ['@position manual\n@page\nsky\n@character\ncat', /@center/], ['@page\nsky\n@position bogus', /@position/],
+        ['@page\nsky\n@position bogus', /@position/],
         ['@position auto\n@page\nsky\n@position manual', /@position/],
         ['@page\nsky\n@center 0,0', /@center/], ['@page\n@character\ncat\n@center 0,1.2', /center/],
         ['@page\n@character\ncat\n@center 0,', /center/], ['@page\n@character\ncat\n@id a/b', /档案/],
@@ -175,5 +175,19 @@ test('comic: folds multiline visual and negative lines while preserving Text new
     assert.equal(latePos.v4_prompt.use_coords, true);
     assert.deepEqual(latePos.v4_prompt.caption.char_captions.map(c => c.centers[0]), [
         { x: 0.26, y: 0.64 }, { x: 0.5, y: 0.36 }, { x: 0.74, y: 0.64 },
+    ]);
+
+    const manualNoCenter = compile('@position manual\n@page\nsky\n@character C1\ncat\n@character C2\ndog');
+    assert.equal(manualNoCenter.v4_prompt.use_coords, false);
+
+    const manualPartial = compile([
+        '@position manual', '@page', 'comic, 2 panels, room.',
+        '@character C1', 'girl on left', '@center 0.25 0.5',
+        '@character C2', 'boy on right', '@center x: 0.75 y: 0.5', '@center 0.8, 0.4',
+        '@character C3', 'close-up without center',
+    ].join('\n'));
+    assert.equal(manualPartial.v4_prompt.use_coords, true);
+    assert.deepEqual(manualPartial.v4_prompt.caption.char_captions.map(c => c.centers[0]), [
+        { x: 0.25, y: 0.5 }, { x: 0.8, y: 0.4 }, { x: 0.5, y: 0.5 },
     ]);
 });
